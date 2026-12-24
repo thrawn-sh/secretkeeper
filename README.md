@@ -1,7 +1,7 @@
 # secretkeeper
 Egress proxy for coding agents that injects credentials into outgoing requests, so the agent never sees them.
 
-> **Status:** project skeleton. The proxy is not implemented yet.
+> **Status:** early, not yet used in production. Configuration format and log fields may still change.
 
 ## Idea
 A coding agent (Claude Code, OpenCode, …) can be turned against its user through prompt injection. Anything the agent process can read, the model can read and leak. secretkeeper keeps API keys and tokens out of the agent's reach:
@@ -14,7 +14,169 @@ A coding agent (Claude Code, OpenCode, …) can be turned against its user throu
 - Traffic without secrets can pass through via `CONNECT` with its own allow/deny list.
 - Structured logs with classes and stable event codes; secret values are never logged.
 
-No TLS interception, no custom CA. See [`config.example.yaml`](config.example.yaml) for the planned configuration format.
+No TLS interception, no custom CA.
+
+**Threat model:** the agent itself is the attacker. It can send any request to the proxy, with any header, path or body. secretkeeper guarantees that no secret value reaches the agent, that a secret only goes to the normalized target of its rule over verified TLS, that an agent can only use its own rules, and that nothing is forwarded without a matching rule. It does not prevent misuse *within* a rule: whatever a token allows, the agent can do. Cut tokens narrowly and restrict methods and paths.
+
+## Quick start
+```sh
+$> secretkeeper token                       # once per agent
+token: skp_…                             # goes to the agent (e.g. ANTHROPIC_API_KEY)
+token_sha256: 3f…                       # goes to config.yaml
+$> secretkeeper check -config config.yaml   # validate
+$> secretkeeper serve -config config.yaml
+```
+
+A minimal configuration:
+```yaml
+version: 1
+agents:
+  dev:
+    token_sha256: "3f…"
+    sources: [10.89.1.10]             # optional: the agent container's address
+services:
+  - name: anthropic
+    agents: [dev]
+    target: https://api.anthropic.com:443
+    secret: /run/secrets/anthropic    # file with the real key
+    inject:
+      - header: x-api-key
+        value: "{secret}"
+    methods: [POST]
+    paths: [/v1/messages, /v1/messages/count_tokens]
+```
+
+The full example with Gitea, GitHub, GitLab, Azure DevOps and egress is [`config.example.yaml`](config.example.yaml). [`schema.json`](schema.json) gives editor completion (`# yaml-language-server: $schema=./schema.json`); secretkeeper itself checks more strictly.
+
+## Proxy URL scheme
+```
+http://<proxy>/<scheme>/<host>/<port>/<path>?<query>
+```
+`scheme` is `https` or `wss` (`http`/`ws` only without secrets), the port is mandatory. Before matching, the target is normalized; anything ambiguous is rejected rather than cleaned up: userinfo, percent-encoded host characters, non-canonical IPs (`127.1`), dot segments (also encoded, `%2e%2e`), empty segments, ports with leading zeros. The query is forwarded unchanged.
+
+The agent token is accepted in `Proxy-Authorization` (`Bearer`, or `Basic` with the token as user or password), `x-api-key` or `Authorization`, in this order. The header that carried it is removed, and no `skp_` token is ever sent upstream.
+
+## Configuration
+Global: `version`, `listen`, `log`, `agents`, `egress`. Everything about a service is in one block:
+
+| Field | Service | Rule | Meaning |
+|---|---|---|---|
+| `name` | ✓ | ✓ | required; logged as `service/rule` |
+| `agents` | ✓ | ✓ | agents that may use it |
+| `target` / `targets` | ✓ | ✓ | `scheme://host:port`, host exact, `*.domain` or `**.domain` |
+| `secret` / `secrets` | ✓ | – | path to a secret file; several: `secrets: {api: …}` used as `{secret.api}` |
+| `inject` | ✓ | ✓ | what is injected; `inject: []` explicitly injects nothing |
+| `private_cidrs` | ✓ | ✓ | private target addresses that are allowed |
+| `ca_file` | ✓ | ✓ | PEM file with the CAs for this target instead of the system roots |
+| `methods`, `paths` | ✓¹ | ✓ | allowed methods (`["*"]` for all) and paths |
+| `git` | ✓¹ | ✓ | `repos`, `fetch`, `push_refs` |
+| `rules` | ✓ | – | list of rules |
+| `rewrite_responses` | ✓ | ✓ | rewrite `Location`/`Link` into proxy form (default `true`) |
+| `log_path` | ✓ | ✓ | `full` (default) or `prefix`: log only the matched pattern |
+| `broad_secret` | ✓ | ✓ | required for `**` targets that inject a secret |
+
+¹ Simple form: a service without `rules` can carry `methods`/`paths`/`git` itself and is its own only rule. Rules inherit `agents`, `target(s)`, `inject`, `private_cidrs`, `ca_file`, `rewrite_responses`, `log_path` and `broad_secret` from their service.
+
+**Strict loading.** YAML 1.2 values only (`yes`/`no`/`on`/`off` must be quoted), unknown fields, anchors, aliases, tags, merge keys and duplicate keys are errors, and so is a service without any grant. Any problem rejects the whole file; on reload the active configuration stays.
+
+**Hosts.** `*.example.com` matches exactly one label in front, `**.example.com` one or more, neither matches `example.com` itself. Wildcards are only allowed as the whole first label and never directly above a public suffix (`*.com`, `*.github.io` are rejected).
+
+**Paths.** A trailing `/` makes a prefix (`/api/v1/` matches everything below, not `/api/v1` itself), `*` matches exactly one segment. Paths are matched decoded, segment by segment; `%2F` stays inside its segment.
+
+**Precedence.** The most specific matching rule wins: exact host before `*` before `**`, then more fixed host labels, then the more specific path. Two rules that could match equally (same agent, target and path pattern with overlapping methods) are a load error.
+
+**Inject.**
+
+| Kind | Example | Behaviour |
+|---|---|---|
+| `header` | `{header: Authorization, value: "Bearer {secret}"}` | removes every client value, then sets it; `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Upgrade`, `TE`, `Trailer`, `Proxy-*` cannot be injected |
+| `query` | `{query: token, value: "{secret}"}` | removes the parameter (case-insensitive), then appends it |
+| `ws_subprotocol` | `{ws_subprotocol: "bearer.{secret}"}` | sets `Sec-WebSocket-Protocol` |
+| `basic` | `{basic: {user: x-access-token, password: "{secret}"}}` | sets `Authorization: Basic …` |
+
+Never into request bodies or websocket frames: on hosts where the agent writes content (issues, comments), that would publish the token.
+
+**git.** `GET …/info/refs?service=git-upload-pack` and `POST …/git-upload-pack` need `fetch: true`; pushes need a matching `push_refs` entry for every ref the push updates (read from the pkt-lines at the start of the body). Smart-HTTP requests are only ever allowed by `git` rules, never by a broad `methods`/`paths` rule. Force pushes are not detected; use branch protection on the forge for that.
+
+**Egress.** `CONNECT` tunnels without secrets, TLS stays end to end. Patterns like `target` hosts, port 443 unless given (`example.com:8443`). Always denied: private addresses and hosts that have a service rule, which must use the proxy URL form.
+
+**Secret files** are read with symlinks followed (podman secrets), at most 64 KiB, one trailing line end removed; CR, LF or NUL inside are errors. Changes to the configuration file, secret files and CA files are picked up automatically (polling, `-poll`) or on `SIGHUP`.
+
+## Responses
+- Absolute and root-relative URLs in `Location`, `Content-Location` and `Link` are rewritten into proxy form when one of the agent's rules reaches the target; injected query parameters are removed from them.
+- When a rule injects a secret, responses are scanned for its value in several encodings (raw, base64, base64url, hex, URL and JSON escaping, and `user:password` of basic auth) and matches are replaced with `[REDACTED:<name>]`. This covers header values, header names (such headers are dropped) and text bodies (`text/*`, JSON, XML, form data, SSE; missing content types are scanned). Binary types such as git packfiles pass unchanged. Gzip bodies are decompressed for scanning; other encodings are refused, and the proxy asks for `Accept-Encoding: identity`. Scanning streams: bytes are only held back while they could start a match, so SSE is not delayed.
+- The proxy never follows redirects itself.
+
+## Clients
+```bash
+# Claude Code
+ANTHROPIC_BASE_URL=http://secretkeeper:8080/https/api.anthropic.com/443
+ANTHROPIC_API_KEY=skp_…                     # the agent token
+CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+```
+```ini
+# ~/.gitconfig
+[url "http://secretkeeper:8080/https/git.example.com/443/"]
+    insteadOf = https://git.example.com/
+[http "http://secretkeeper:8080/"]
+    extraHeader = Proxy-Authorization: Bearer skp_…
+```
+```bash
+# everything without secrets (curl, web fetches) through the egress lists
+HTTPS_PROXY="http://agent:${AGENT_TOKEN}@secretkeeper:8080"   # AGENT_TOKEN=skp_…
+NO_PROXY=secretkeeper
+
+# package registries (add a service with inject: [] for them)
+npm config set registry http://secretkeeper:8080/https/registry.npmjs.org/443/
+PIP_INDEX_URL=http://secretkeeper:8080/https/pypi.org/443/simple
+```
+
+## Logging
+One JSON line per event on stdout (`LOG_FORMAT=text` for development). Every line has `time`, `level`, `class`, `event`, `msg`; request lines add `request_id` (also returned to the agent as `X-Secretkeeper-Request-Id`), `agent`, `rule`, `method`, `scheme`, `host`, `port`, `path`, `query_keys` (keys only), `status`, `bytes_in`, `bytes_out`, `duration_ms`, `upstream_ms`. Header values, bodies and query values are never logged, at any level.
+
+| Class | Content | Default |
+|---|---|---|
+| `access` | one line per finished request | info |
+| `security` | denials and suspicious events | warn |
+| `upstream` | connection problems upstream | warn |
+| `config` | load, reload, rejection | info |
+| `admin` | reserved for a management API | info |
+| `lifecycle` | start, stop | info |
+
+`LOG_LEVEL` (or `log.level`) sets the global level, `LOG_LEVEL_<CLASS>` one class. `access`, `security` and `admin` are the audit trail and cannot be raised above their default. Repeated identical denials (same agent, target and reason) are summarized after 10 per minute as `security.deny_suppressed`.
+
+| Event | Class | Meaning |
+|---|---|---|
+| `access.forwarded` | access | request forwarded, status from upstream |
+| `access.denied` | access | request denied (details in the `security` line with the same `request_id`) |
+| `access.tunneled` | access | `CONNECT` tunnel closed |
+| `security.auth_missing` / `auth_invalid` / `source_mismatch` | security | no token, unknown token, token from a wrong source address |
+| `security.no_rule` | security | no rule allows the request (`reason: no_rule` or `rule_conflict`) |
+| `security.bad_target` | security | target not in proxy form or not normalized (`reason`: `userinfo`, `encoded_host`, `dot_segment`, `bad_port`, …) |
+| `security.ssrf_blocked` | security | target resolves to a private address without allowance |
+| `security.plain_with_secret` | security | secret over `http`/`ws` |
+| `security.git_ref_denied` | security | push to a ref that is not allowed (`ref` is logged) |
+| `security.egress_denied` | security | `CONNECT` denied (`not_allowed`, `service_host`, `private_target`) |
+| `security.secret_redacted` | security | a secret value was masked in a response (`secret` name and `location`) |
+| `security.log_redacted` | security | the final pass removed a secret from a log line: a bug, please report |
+| `security.deny_suppressed` | security | repeated denials summarized |
+| `security.log_recovered` | security | the log is writable again after a write error |
+| `upstream.tls_failed` / `timeout` / `failed` / `bad_response` / `canceled` | upstream | upstream problems, reduced to a `reason` code |
+| `config.loaded` / `config.rejected` / `config.warning` | config | configuration taken over, rejected (old one stays), non-fatal findings |
+| `lifecycle.started` / `stopped` | lifecycle | start and stop |
+
+**No secrets in logs, by construction:** secrets live in a type whose every formatting method prints `[REDACTED:<name>]`; only the injecting code may reveal the value (enforced by a test). A final pass masks loaded secret values and anything shaped like an agent token in every line. The test suite runs with canary secrets and fails if one appears in any log line or response to the agent.
+
+**Fail-closed:** if a `security` line cannot be written, the request gets a 503; while the log is not writable, nothing is forwarded.
+
+## Endpoints
+The health listener (`listen.health`, default `:9090`) serves `/healthz`, `/readyz` and `/metrics` (Prometheus text format: requests by agent, rule and status, denials by reason, redactions, reloads, open streams and tunnels). Do not expose it to agents.
+
+## Container
+```sh
+$> podman build -t localhost/secretkeeper:dev .
+```
+The image contains only the static binary and CA certificates, runs as UID 65532, and has a health check (`secretkeeper health`). [`deploy/compose.example.yaml`](deploy/compose.example.yaml) shows the intended setup: agents in an `internal: true` network together with secretkeeper, which is the only service with a second network to the outside. The agent has no other way out.
 
 ## Setup tools
 [mise](https://mise.jdx.dev) installs Go and the linters as pinned in `mise.toml`, and writes the git hooks:
@@ -31,7 +193,7 @@ $> mise run test
 ## Build
 ```sh
 $> mise run build
-$> ./secretkeeper -version
+$> ./secretkeeper version
 ```
 
 ## License
