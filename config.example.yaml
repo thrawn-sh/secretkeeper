@@ -1,0 +1,197 @@
+# yaml-language-server: $schema=./schema.json
+#
+# secretkeeper example configuration.
+#
+# Secrets: default deny, always. A request only gets a secret through a rule below.
+# Values never appear in this file, only paths to secret files.
+#
+# Quote patterns starting with "*" and placeholders like "<org>": unquoted, "*..." would be
+# a YAML alias, which the loader rejects.
+
+version: 1
+
+listen:
+  proxy: 0.0.0.0:8080
+  health: 0.0.0.0:9090
+
+log:
+  level: info                     # error | warn | info | debug (access/security/admin stay on)
+  format: json                    # json | text
+
+agents:
+  personal:
+    token_sha256: "<sha256 of the agent token>"
+    sources: [10.89.1.10]         # fixed IP of the agent container
+  work:
+    token_sha256: "<sha256 of the agent token>"
+    sources: [10.89.1.11]
+
+# Pass-through WITHOUT secrets (CONNECT, e.g. WebFetch, curl). TLS stays end-to-end.
+# Always denied: private addresses and hosts that have a service rule below.
+egress:
+  default: deny                   # deny (recommended) | allow
+  allow:
+    - "**.wikipedia.org"
+    - docs.python.org
+    - pkg.go.dev
+    - developer.mozilla.org
+    - registry.npmjs.org
+    - pypi.org
+    - files.pythonhosted.org
+  deny: []                        # only used with default: allow
+
+# Each service is one self-contained block: target, secret, injection, rules.
+# Rules inherit agents, target(s), inject, private_cidrs, rewrite_responses, log_path,
+# broad_secret from their service and may override any of them.
+# paths: trailing "/" = prefix, "*" = exactly one path segment.
+services:
+
+  # ── LLM APIs (simple form: the service itself is the only rule) ──────────
+  - name: anthropic
+    agents: [personal]
+    target: https://api.anthropic.com:443
+    secret: /run/secrets/anthropic
+    inject:
+      - header: x-api-key
+        value: "{secret}"
+    methods: [POST]
+    paths: [/v1/messages, /v1/messages/count_tokens]
+
+  - name: llm-gateway             # e.g. a company gateway with an Anthropic-compatible API
+    agents: [work]
+    target: https://llm-gateway.example.com:443
+    secret: /run/secrets/llm_gateway
+    inject:
+      - header: x-api-key
+        value: "{secret}"
+    methods: [POST]
+    paths: [/v1/]
+
+  # ── Self-hosted Gitea on an internal address ─────────────────────────────
+  - name: gitea
+    agents: [personal]
+    target: https://git.example.com:443
+    secret: /run/secrets/gitea
+    inject:
+      - header: Authorization
+        value: "token {secret}"
+    private_cidrs: [10.0.0.10/32]   # allow exactly this internal address
+    rules:
+      - name: api-read
+        methods: [GET]
+        paths: [/api/v1/]
+
+      - name: api-issues
+        methods: [POST, PATCH]
+        paths:
+          - /api/v1/repos/example-org/*/issues
+          - /api/v1/repos/example-org/*/issues/
+          - /api/v1/repos/example-org/*/pulls
+
+      - name: git
+        git:
+          repos: [example-org/*]
+          fetch: true
+          push_refs: [refs/heads/agent/*]
+
+  # ── GitHub ───────────────────────────────────────────────────────────────
+  - name: github
+    agents: [personal]
+    secret: /run/secrets/github
+    rules:
+      - name: api-read
+        target: https://api.github.com:443
+        inject:
+          - header: Authorization
+            value: "Bearer {secret}"
+        methods: [GET]
+        paths: [/]
+
+      - name: api-write
+        target: https://api.github.com:443
+        inject:
+          - header: Authorization
+            value: "Bearer {secret}"
+        methods: [POST, PATCH]
+        paths:
+          - /repos/example-org/*/issues
+          - /repos/example-org/*/issues/
+          - /repos/example-org/*/pulls
+
+      - name: git
+        target: https://github.com:443
+        inject:
+          - basic: { user: x-access-token, password: "{secret}" }
+        git:
+          repos: [example-org/*]
+          fetch: true
+          push_refs: [refs/heads/agent/*]
+
+      - name: downloads             # redirect targets, no secret
+        targets:
+          - https://codeload.github.com:443
+          - https://objects.githubusercontent.com:443
+          - https://raw.githubusercontent.com:443
+        inject: []
+        methods: [GET]
+        paths: [/]
+
+  # ── GitLab ───────────────────────────────────────────────────────────────
+  - name: gitlab
+    agents: [personal]
+    target: https://gitlab.com:443
+    secret: /run/secrets/gitlab
+    rules:
+      - name: api-read
+        inject:
+          - header: PRIVATE-TOKEN
+            value: "{secret}"
+        methods: [GET]
+        paths: [/api/v4/]
+
+      - name: git
+        inject:
+          - basic: { user: oauth2, password: "{secret}" }
+        git:
+          repos: [example-group/*]
+          fetch: true
+          push_refs: []             # read only
+
+  # ── Azure DevOps (work agent only) ───────────────────────────────────────
+  # May also need vssps.dev.azure.com, <org>.visualstudio.com, *.vsblob.visualstudio.com.
+  - name: azure-devops
+    agents: [work]
+    target: https://dev.azure.com:443
+    secret: /run/secrets/azure_devops
+    inject:
+      - basic: { user: "", password: "{secret}" }   # PAT with empty user name
+    rules:
+      - name: api-read
+        methods: [GET]
+        paths: [/example-org/]      # organization is part of the path, not the host
+
+      - name: git
+        git:
+          repos: [example-org/example-project/_git/*]
+          fetch: true
+          push_refs: [refs/heads/agent/*]
+
+  # ── SilverBullet notes: read everything, write only to the agent's folder ─
+  # Check your instance: it must accept a bearer API token; file API under /.fs/.
+  - name: silverbullet
+    agents: [personal]
+    target: https://notes.example.com:443
+    secret: /run/secrets/silverbullet
+    inject:
+      - header: Authorization
+        value: "Bearer {secret}"
+    private_cidrs: [10.0.0.20/32]
+    log_path: prefix                # keep note names out of the log
+    rules:
+      - name: read
+        methods: [GET]
+        paths: [/.fs/]
+
+      - name: write-own-folder
+        methods: [PUT]
+        paths: [/.fs/Agent/]

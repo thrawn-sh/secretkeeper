@@ -1,0 +1,26 @@
+version: "2"
+
+linters:
+  # Defaults (errcheck, govet, ineffassign, staticcheck, unused) plus:
+  enable:
+    - gosec          # security problems
+    - errorlint      # error wrapping/comparison mistakes
+    - bodyclose      # unclosed HTTP response bodies
+    - noctx          # HTTP requests without context
+    - nilerr         # returning nil despite a non-nil error
+    - misspell
+    - unconvert
+  exclusions:
+    rules:
+      # Tests read files from paths they created themselves (G304).
+      - path: _test\.go
+        linters: [gosec]
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - code.shadowhunt.de/open-source/secretkeeper

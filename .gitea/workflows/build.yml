@@ -1,0 +1,66 @@
+name: Build secretkeeper
+
+# Checks only: no image or binary is published yet.
+
+on:
+  push:
+    branches: [main, "renovate/**"]
+  pull_request:
+
+jobs:
+  Go:
+    # skip what renovate repeats: its PRs and its fast-forward of main
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor == 'renovate') && !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'renovate/')) }}
+    runs-on: debian-stable
+    env:
+      # never switch to a downloaded toolchain silently (as build-binary.sh)
+      GOTOOLCHAIN: local
+    steps:
+      - name: Checkout
+        uses: actions/checkout@main
+        with:
+          # full history for the secret scan
+          fetch_depth: "0"
+
+      - name: Secret scan
+        uses: actions/secret-scan@main
+
+      - name: Install system packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git
+          # the checkout belongs to another user (checkout action container)
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+
+      - name: Setup mise
+        uses: actions/setup-mise@main
+
+      - name: Verify modules
+        run: |
+          mise exec -- go mod verify
+          mise exec -- go mod tidy -diff
+
+      - name: Format check
+        run: mise exec -- golangci-lint fmt --diff ./...
+
+      - name: Lint
+        run: mise exec -- golangci-lint run ./...
+
+      - name: Test
+        run: mise exec -- go test ./...
+
+      - name: Vulnerability check
+        run: mise exec -- govulncheck ./...
+
+      # the same commit built in two directories must give a bit-identical binary
+      - name: Reproducible build
+        run: |
+          GO="$(mise exec -- go env GOROOT)/bin/go"
+          export GO
+          for dir in /tmp/build-a /tmp/some/other/build-b; do
+            mkdir -p "${dir}"
+            git archive HEAD | tar -x -C "${dir}"
+            (cd "${dir}" && sh scripts/build-binary.sh secretkeeper)
+          done
+          sha256sum /tmp/build-a/secretkeeper /tmp/some/other/build-b/secretkeeper
+          cmp /tmp/build-a/secretkeeper /tmp/some/other/build-b/secretkeeper
