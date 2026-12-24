@@ -88,7 +88,7 @@ Global: `version`, `listen`, `log`, `agents`, `egress`. Everything about a servi
 
 **Paths.** A trailing `/` makes a prefix (`/api/v1/` matches everything below, not `/api/v1` itself), `*` matches exactly one segment. Paths are matched decoded, segment by segment; `%2F` stays inside its segment.
 
-**Precedence.** The most specific matching rule wins: exact host before `*` before `**`, then more fixed host labels, then the more specific path. Two rules that could match equally (same agent, target and path pattern with overlapping methods) are a load error.
+**Precedence.** Matching has two steps. First the host: among the agent's rules whose target matches (scheme, port, host), only the most specific host level counts: exact host before `*` before `**`, then more fixed labels (`**.eu.example.com` before `**.example.com`). Then the path: among the rules of that level, the most specific path or repository pattern wins. A host with rules of its own is decided by them alone; a wildcard rule never adds methods, paths or a different secret to it. With `api.example.com` allowing `GET /v1/` and `**.example.com` allowing more, a `DELETE` on `api.example.com` is denied (`reason: host_shadowed`). Rules of other agents never shadow. `secretkeeper check` lists every such shadowing as a warning. Two rules that could match equally (same agent, target and path pattern with overlapping methods) are a load error.
 
 **Inject.**
 
@@ -167,7 +167,7 @@ One JSON line per event on stdout (`LOG_FORMAT=text` for development). Every lin
 | `access.tunneled` | access | `CONNECT` tunnel closed |
 | `security.auth_missing` / `auth_invalid` / `source_mismatch` | security | no token, unknown token, token from a wrong source address |
 | `security.limit_exceeded` | security | the agent has `max_concurrent_requests` requests open (`limit` is logged) |
-| `security.no_rule` | security | no rule allows the request (`reason: no_rule` or `rule_conflict`) |
+| `security.no_rule` | security | no rule allows the request (`reason: no_rule`, `rule_conflict`, or `host_shadowed`: the host has rules of its own, a wildcard rule would have allowed it) |
 | `security.bad_target` | security | target not in proxy form or not normalized (`reason`: `userinfo`, `encoded_host`, `dot_segment`, `bad_port`, …) |
 | `security.ssrf_blocked` | security | target resolves to a private address without allowance |
 | `security.plain_with_secret` | security | secret over `http`/`ws` |

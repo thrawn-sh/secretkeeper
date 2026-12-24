@@ -201,6 +201,23 @@ func (pattern Pattern) Less(other Pattern) bool {
 	return pattern.Labels() < other.Labels()
 }
 
+// Covers reports whether pattern matches every host that other matches.
+// Patterns only match at label boundaries, so two patterns that share a
+// host always stand in this relation one way or the other.
+func (pattern Pattern) Covers(other Pattern) bool {
+	if other.kind == Exact {
+		return pattern.Match(other.domain)
+	}
+	switch pattern.kind {
+	case One:
+		return other.kind == One && other.domain == pattern.domain
+	case Many:
+		return other.domain == pattern.domain || strings.HasSuffix(other.domain, "."+pattern.domain)
+	default:
+		return false
+	}
+}
+
 // SameSpecificity reports whether neither pattern is more specific.
 func (pattern Pattern) SameSpecificity(other Pattern) bool {
 	return !pattern.Less(other) && !other.Less(pattern)

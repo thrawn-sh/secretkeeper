@@ -200,8 +200,11 @@ func (server *Server) ServeHTTP(responseWriter http.ResponseWriter, request *htt
 	match, denyReason := state.configuration.Match(config.Request{Agent: details.agent, Method: request.Method, Target: requestTarget})
 	if match == nil {
 		detail := "no rule allows this request"
-		if denyReason == config.DenyConflict {
+		switch denyReason {
+		case config.DenyConflict:
 			detail = "two rules match equally"
+		case config.DenyShadowed:
+			detail = "the host has rules of its own that do not allow this; wildcard rules do not apply to it"
 		}
 		server.deny(responseWriter, details, http.StatusForbidden, "security.no_rule", denyReason, detail)
 		return

@@ -4,6 +4,7 @@ package config
 
 import (
 	"path"
+	"slices"
 
 	"code.shadowhunt.de/open-source/secretkeeper/internal/gitproto"
 	"code.shadowhunt.de/open-source/secretkeeper/internal/target"
@@ -28,6 +29,9 @@ type Match struct {
 const (
 	DenyNoRule   = "no_rule"
 	DenyConflict = "rule_conflict"
+	// DenyShadowed: the host has rules of its own that do not allow the
+	// request; a less specific (wildcard) rule would have.
+	DenyShadowed = "host_shadowed"
 )
 
 // pathSpecificity orders path or repository matches: segment count,
@@ -37,45 +41,73 @@ type pathSpecificity [3]int
 // hostSpecificity orders target matches: pattern kind, fixed labels.
 type hostSpecificity [2]int
 
-// Match finds the most specific rule that allows the request: exact host
-// before "*" before "**", then more fixed labels, then the more specific
-// path. Git smart-HTTP requests are only allowed by git grants. A tie is
-// denied (the loader rejects the configurations that could tie).
+// Match finds the rule that allows the request, in two steps:
+//
+//  1. Host: among the agent's rules whose target matches (scheme, port,
+//     host), only the most specific host level counts: exact host before
+//     "*" before "**", then more fixed labels. A host with its own rules
+//     is decided by them alone; a wildcard rule never adds to them.
+//  2. Grant: among the rules of that level, the most specific path or
+//     repository pattern wins. Git smart-HTTP requests are only allowed by
+//     git grants.
+//
+// Without a grant at the chosen level the request is denied: DenyShadowed
+// if a less specific host level would have allowed it, else DenyNoRule. A
+// tie is denied (the loader rejects the configurations that could tie).
 func (configuration *Config) Match(request Request) (*Match, string) {
-	operation, repository := gitproto.Classify(request.Method, request.Target.Segments, request.Target.RawQuery)
-	var best *Match
-	var bestSpecificity Specificity
-	tie := false
+	type candidate struct {
+		rule *Rule
+		host hostSpecificity
+	}
+	var candidates []candidate
+	var bestHost hostSpecificity
 	for _, rule := range configuration.Rules {
 		if !rule.AllowsAgent(request.Agent) {
 			continue
 		}
-		targetSpecificity, targetMatches := rule.matchTarget(request.Target)
+		host, targetMatches := rule.matchTarget(request.Target)
 		if !targetMatches {
 			continue
 		}
-		match, grantSpecificity, grantMatches := rule.matchGrant(request.Method, request.Target.Segments, operation, repository)
+		candidates = append(candidates, candidate{rule: rule, host: host})
+		if len(candidates) == 1 || compareHostSpecificity(host, bestHost) > 0 {
+			bestHost = host
+		}
+	}
+
+	operation, repository := gitproto.Classify(request.Method, request.Target.Segments, request.Target.RawQuery)
+	var best *Match
+	var bestGrant pathSpecificity
+	tie, shadowed := false, false
+	for _, entry := range candidates {
+		match, grant, grantMatches := entry.rule.matchGrant(request.Method, request.Target.Segments, operation, repository)
 		if !grantMatches {
 			continue
 		}
-		specificity := Specificity{
-			targetSpecificity[0], targetSpecificity[1],
-			grantSpecificity[0], grantSpecificity[1], grantSpecificity[2],
+		if entry.host != bestHost {
+			shadowed = true
+			continue
 		}
 		switch {
-		case best == nil || specificity.Compare(bestSpecificity) > 0:
-			best, bestSpecificity, tie = match, specificity, false
-		case specificity.Compare(bestSpecificity) == 0:
+		case best == nil || comparePathSpecificity(grant, bestGrant) > 0:
+			best, bestGrant, tie = match, grant, false
+		case comparePathSpecificity(grant, bestGrant) == 0:
 			tie = true
 		}
 	}
 	switch {
+	case best == nil && shadowed:
+		return nil, DenyShadowed
 	case best == nil:
 		return nil, DenyNoRule
 	case tie:
 		return nil, DenyConflict
 	}
 	return best, ""
+}
+
+func compareHostSpecificity(first, second hostSpecificity) int {
+	return slices.Compare(first[:], second[:])
 }
 
 func (rule *Rule) matchTarget(requestTarget target.Target) (hostSpecificity, bool) {
@@ -150,15 +182,7 @@ func (rule *Rule) matchGit(operation gitproto.Operation, repository []string) (*
 }
 
 func comparePathSpecificity(first, second pathSpecificity) int {
-	for index := range first {
-		if first[index] != second[index] {
-			if first[index] > second[index] {
-				return 1
-			}
-			return -1
-		}
-	}
-	return 0
+	return slices.Compare(first[:], second[:])
 }
 
 // AllowsReference reports whether a push may update the ref.

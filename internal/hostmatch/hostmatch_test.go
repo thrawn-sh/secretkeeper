@@ -165,3 +165,30 @@ func FuzzMatch(fuzzTarget *testing.F) {
 		}
 	})
 }
+
+func TestCovers(test *testing.T) {
+	testCases := []struct {
+		pattern, other string
+		want           bool
+	}{
+		{"**.example.org", "api.example.org", true},
+		{"**.example.org", "a.b.example.org", true},
+		{"**.example.org", "example.org", false},
+		{"**.example.org", "*.example.org", true},
+		{"**.example.org", "**.eu.example.org", true},
+		{"**.example.org", "*.eu.example.org", true},
+		{"**.example.org", "**.example.org", true},
+		{"**.example.org", "**.notexample.org", false},
+		{"*.example.org", "api.example.org", true},
+		{"*.example.org", "a.b.example.org", false},
+		{"*.example.org", "**.example.org", false},
+		{"*.example.org", "*.eu.example.org", false},
+		{"api.example.org", "api.example.org", true},
+		{"api.example.org", "*.example.org", false},
+	}
+	for _, testCase := range testCases {
+		if got := MustParse(testCase.pattern).Covers(MustParse(testCase.other)); got != testCase.want {
+			test.Errorf("%s covers %s = %v, want %v", testCase.pattern, testCase.other, got, testCase.want)
+		}
+	}
+}

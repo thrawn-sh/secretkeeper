@@ -228,14 +228,6 @@ func (pattern PathPattern) Match(requestSegments []string) bool {
 	return true
 }
 
-// Specificity is a specificity tuple; compare with Compare.
-type Specificity [5]int
-
-// Compare returns -1, 0 or 1.
-func (specificity Specificity) Compare(other Specificity) int {
-	return slices.Compare(specificity[:], other[:])
-}
-
 func (pattern PathPattern) specificity() (segmentCount, literals, exact int) {
 	for _, segment := range pattern.Segments {
 		if segment != "*" {

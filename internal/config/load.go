@@ -183,6 +183,7 @@ func (loader *loader) load(raw *rawConfig) {
 		loader.loadService(where, service)
 	}
 	loader.checkConflicts()
+	loader.checkShadows()
 
 	secretNames := make([]string, 0, len(loader.secrets))
 	for secretName := range loader.secrets {
@@ -943,6 +944,36 @@ func (loader *loader) checkConflicts() {
 			}
 			if overlap := grantsOverlap(first, second); overlap != "" {
 				loader.addProblem("", "rules %s and %s overlap equally specific (%s); make one more specific or merge them", first.ID, second.ID, overlap)
+			}
+		}
+	}
+}
+
+// checkShadows warns where a rule with a more specific host takes a host
+// away from a wildcard rule of the same agent: there, only the specific
+// rules apply (see Match). One warning per shadowed rule and host pattern.
+func (loader *loader) checkShadows() {
+	rules := loader.configuration.Rules
+	seen := map[string]bool{}
+	for _, specific := range rules {
+		for _, wildcard := range rules {
+			if specific == wildcard || !slices.ContainsFunc(specific.Agents, wildcard.AllowsAgent) {
+				continue
+			}
+			for _, specificTarget := range specific.Targets {
+				for _, wildcardTarget := range wildcard.Targets {
+					if schemeClass(specificTarget.Scheme) != schemeClass(wildcardTarget.Scheme) || specificTarget.Port != wildcardTarget.Port ||
+						!wildcardTarget.Host.Less(specificTarget.Host) || !wildcardTarget.Host.Covers(specificTarget.Host) {
+						continue
+					}
+					key := wildcard.ID + "\x00" + specificTarget.String()
+					if seen[key] {
+						continue
+					}
+					seen[key] = true
+					loader.addWarning("rules", "%s has rules of its own (%s), so rule %s (%s) does not apply there",
+						specificTarget, specific.ID, wildcard.ID, wildcardTarget.Host)
+				}
 			}
 		}
 	}

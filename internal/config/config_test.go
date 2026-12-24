@@ -391,7 +391,9 @@ func TestMatch(test *testing.T) {
 		{"personal", "POST", "/https/git.example.com/443/api/v1/repos", "", DenyNoRule},
 		{"personal", "POST", "/https/git.example.com/443/api/v1/repos/org/x/issues", "gitea/issues", ""},
 		{"personal", "POST", "/https/git.example.com/443/api/v1/repos/other/x/issues", "", DenyNoRule},
-		{"personal", "GET", "/https/git.example.com/443/api/v1", "wild", ""}, // not gitea: prefix needs more
+		// gitea has rules for git.example.com, so the wildcard rule does not
+		// apply there (the prefix /api/v1/ does not cover /api/v1)
+		{"personal", "GET", "/https/git.example.com/443/api/v1", "", DenyShadowed},
 		{"personal", "GET", "/wss/git.example.com/443/api/v1/x", "gitea/api-read", ""},
 		{"personal", "GET", "/https/git.example.com/8443/api/v1/x", "", DenyNoRule},
 		{"personal", "GET", "/http/git.example.com/443/api/v1/x", "", DenyNoRule},
@@ -405,8 +407,8 @@ func TestMatch(test *testing.T) {
 		{"personal", "GET", "/https/a.b.example.com/443/x", "wild", ""},
 		{"personal", "GET", "/https/example.com/443/x", "", DenyNoRule},
 		// exact host before wildcard: git.example.com GET / is not granted by
-		// gitea, so the wildcard rule applies
-		{"personal", "GET", "/https/git.example.com/443/", "wild", ""},
+		// gitea, and the wildcard rule does not fall in
+		{"personal", "GET", "/https/git.example.com/443/", "", DenyShadowed},
 		// zones
 		{"work", "GET", "/https/git.example.com/443/api/v1/repos", "work-gitea", ""},
 		{"work", "DELETE", "/https/git.example.com/443/anything", "work-gitea", ""},
@@ -578,5 +580,93 @@ func TestEnvironmentSecrets(test *testing.T) {
 		if parseError != nil && strings.Contains(parseError.Error(), "a\nb") {
 			test.Errorf("%s: error contains the value", reference)
 		}
+	}
+}
+
+func TestHostShadowing(test *testing.T) {
+	configuration := mustParse(test, `services:
+  - name: api                     # api.example.org: read only, own token
+    agents: [personal, work]
+    target: https://api.example.org:443
+    secret: /run/secrets/api_readonly
+    inject: [{header: Authorization, value: "Bearer {secret}"}]
+    methods: [GET]
+    paths: [/v1/]
+  - name: rest                    # every other subdomain: broad token
+    agents: [personal]
+    target: "https://**.example.org:443"
+    secret: /run/secrets/wide
+    broad_secret: true
+    inject: [{header: Authorization, value: "Bearer {secret}"}]
+    methods: [GET, POST, DELETE]
+    paths: [/]
+  - name: one-level               # one label: more specific than "**"
+    agents: [personal]
+    target: "https://*.example.org:443"
+    inject: []
+    methods: [GET]
+    paths: [/static/]
+  - name: deeper                  # longer fixed part: more specific than "**.example.org"
+    agents: [personal]
+    target: "https://**.eu.example.org:443"
+    inject: []
+    methods: [GET]
+    paths: [/]
+  - name: work-wide               # another agent's wildcard
+    agents: [work]
+    target: "https://**.example.org:443"
+    inject: []
+    methods: [GET, POST]
+    paths: [/]
+`)
+	testCases := []struct {
+		agent, method, proxyPath string
+		rule, deny               string
+	}{
+		{"personal", "GET", "/https/api.example.org/443/v1/x", "api", ""},
+		// the exact host's rules decide alone: no fall back to "**"
+		{"personal", "DELETE", "/https/api.example.org/443/v1/x", "", DenyShadowed},
+		{"personal", "POST", "/https/api.example.org/443/admin", "", DenyShadowed},
+		// the rules are per port: on 8443 there is none at all
+		{"personal", "DELETE", "/https/api.example.org/8443/v1/x", "", DenyNoRule},
+		// "*" shadows "**" for one level only
+		{"personal", "GET", "/https/www.example.org/443/static/a", "one-level", ""},
+		{"personal", "POST", "/https/www.example.org/443/form", "", DenyShadowed},
+		{"personal", "POST", "/https/a.b.example.org/443/form", "rest", ""},
+		// the longer fixed part shadows the shorter one
+		{"personal", "GET", "/https/x.eu.example.org/443/", "deeper", ""},
+		{"personal", "POST", "/https/x.eu.example.org/443/", "", DenyShadowed},
+		// not a subdomain at all: no rule
+		{"personal", "GET", "/https/example.org/443/", "", DenyNoRule},
+		// work also has the exact rule, so it shadows work's wildcard too
+		{"work", "GET", "/https/api.example.org/443/v1/x", "api", ""},
+		{"work", "POST", "/https/api.example.org/443/v1/x", "", DenyShadowed},
+		{"work", "POST", "/https/b.example.org/443/x", "work-wide", ""},
+	}
+	for _, testCase := range testCases {
+		match, deny := configuration.Match(makeRequest(testCase.agent, testCase.method, testCase.proxyPath))
+		got := ""
+		if match != nil {
+			got = match.Rule.ID
+		}
+		if got != testCase.rule || deny != testCase.deny {
+			test.Errorf("%s %s %s = %q %q, want %q %q", testCase.agent, testCase.method, testCase.proxyPath, got, deny, testCase.rule, testCase.deny)
+		}
+	}
+
+	warnings := strings.Join(configuration.Warnings, "\n")
+	for _, want := range []string{
+		"https://api.example.org:443 has rules of its own (api), so rule rest (**.example.org) does not apply there",
+		"https://api.example.org:443 has rules of its own (api), so rule work-wide (**.example.org) does not apply there",
+		"https://*.example.org:443 has rules of its own (one-level), so rule rest (**.example.org) does not apply there",
+		"https://**.eu.example.org:443 has rules of its own (deeper), so rule rest (**.example.org) does not apply there",
+	} {
+		if !strings.Contains(warnings, want) {
+			test.Errorf("missing warning %q in:\n%s", want, warnings)
+		}
+	}
+	// a rule of one agent never shadows another agent's rule
+	if strings.Contains(warnings, "(one-level), so rule work-wide") {
+		test.Errorf("cross-agent shadow warning:\n%s", warnings)
 	}
 }
