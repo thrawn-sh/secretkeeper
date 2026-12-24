@@ -45,194 +45,199 @@ type Options struct {
 
 // Server is the proxy handler. Apply a configuration before serving.
 type Server struct {
-	log     *logging.Logger
-	metrics *metrics.Registry
-	opts    Options
-	own     []netip.Addr
-	state   atomic.Pointer[state]
+	logger       *logging.Logger
+	metrics      *metrics.Registry
+	options      Options
+	ownAddresses []netip.Addr
+	current      atomic.Pointer[configurationState]
 }
 
-type state struct {
-	cfg    *config.Config
-	rules  map[*config.Rule]*ruleState // lookup only
-	egress *net.Dialer
+type configurationState struct {
+	configuration *config.Config
+	rules         map[*config.Rule]*ruleRuntime // lookup only
+	egress        *net.Dialer
 }
 
-type ruleState struct {
-	transport *http.Transport
-	redact    *redact.Set
-	query     []string // injected query parameters
+type ruleRuntime struct {
+	transport     *http.Transport
+	redaction     *redact.Set
+	injectedQuery []string // injected query parameters
 }
 
 // New returns a Server.
-func New(l *logging.Logger, m *metrics.Registry, opts Options) *Server {
-	return &Server{log: l, metrics: m, opts: opts, own: ownAddrs()}
+func New(logger *logging.Logger, registry *metrics.Registry, options Options) *Server {
+	return &Server{logger: logger, metrics: registry, options: options, ownAddresses: ownAddresses()}
 }
 
 // Apply switches to a new configuration atomically. Requests in flight
 // finish with the old one; its idle connections are closed.
-func (s *Server) Apply(cfg *config.Config) {
-	st := &state{cfg: cfg, rules: map[*config.Rule]*ruleState{}, egress: newDialer(s.opts.EgressPrivateCIDRs, s.own)}
-	for _, r := range cfg.Rules {
-		st.rules[r] = &ruleState{
-			transport: newTransport(r, s.own, s.opts.RootCAs),
-			redact:    redactSet(r),
-			query:     injectedQuery(r),
+func (server *Server) Apply(configuration *config.Config) {
+	state := &configurationState{
+		configuration: configuration,
+		rules:         map[*config.Rule]*ruleRuntime{},
+		egress:        newDialer(server.options.EgressPrivateCIDRs, server.ownAddresses),
+	}
+	for _, rule := range configuration.Rules {
+		state.rules[rule] = &ruleRuntime{
+			transport:     newTransport(rule, server.ownAddresses, server.options.RootCAs),
+			redaction:     redactSet(rule),
+			injectedQuery: injectedQuery(rule),
 		}
 	}
-	old := s.state.Swap(st)
-	s.log.SetSecrets(redact.NewSet(cfg.Secrets))
-	if old != nil {
-		for _, rs := range old.rules {
-			rs.transport.CloseIdleConnections()
+	previous := server.current.Swap(state)
+	server.logger.SetSecrets(redact.NewSet(configuration.Secrets))
+	if previous != nil {
+		for _, runtime := range previous.rules {
+			runtime.transport.CloseIdleConnections()
 		}
 	}
 }
 
 // Ready reports whether a configuration is active.
-func (s *Server) Ready() bool { return s.state.Load() != nil }
+func (server *Server) Ready() bool { return server.current.Load() != nil }
 
-// reqInfo collects what the access line reports.
-type reqInfo struct {
-	id      string
-	start   time.Time
-	agent   string
-	rule    string
-	method  string
-	tg      target.Target
-	logPath string
-	upMS    int64
-	bytesIn *countingReader
-	rec     *recorder
-	denied  bool
+// requestInfo collects what the access line reports.
+type requestInfo struct {
+	id                   string
+	start                time.Time
+	agent                string
+	rule                 string
+	method               string
+	requestTarget        target.Target
+	logPath              string
+	upstreamMilliseconds int64
+	requestBody          *countingReader
+	responseRecorder     *recorder
+	denied               bool
 }
 
-func (i *reqInfo) attrs() []slog.Attr {
-	a := []slog.Attr{slog.String("request_id", i.id), slog.String("method", i.method)}
-	if i.agent != "" {
-		a = append(a, slog.String("agent", i.agent))
+func (info *requestInfo) attributes() []slog.Attr {
+	attributes := []slog.Attr{slog.String("request_id", info.id), slog.String("method", info.method)}
+	if info.agent != "" {
+		attributes = append(attributes, slog.String("agent", info.agent))
 	}
-	if i.rule != "" {
-		a = append(a, slog.String("rule", i.rule))
+	if info.rule != "" {
+		attributes = append(attributes, slog.String("rule", info.rule))
 	}
-	if i.tg.Host != "" {
-		a = append(a, slog.String("scheme", i.tg.Scheme), slog.String("host", i.tg.Host), slog.Int("port", i.tg.Port))
-		path := i.tg.Path
-		if i.logPath != "" {
-			path = i.logPath
+	if info.requestTarget.Host != "" {
+		attributes = append(attributes, slog.String("scheme", info.requestTarget.Scheme),
+			slog.String("host", info.requestTarget.Host), slog.Int("port", info.requestTarget.Port))
+		path := info.requestTarget.Path
+		if info.logPath != "" {
+			path = info.logPath
 		}
 		if path != "" {
-			a = append(a, slog.String("path", path))
+			attributes = append(attributes, slog.String("path", path))
 		}
-		if keys := target.QueryKeys(i.tg.RawQuery); len(keys) > 0 {
-			a = append(a, slog.Any("query_keys", keys))
+		if keys := target.QueryKeys(info.requestTarget.RawQuery); len(keys) > 0 {
+			attributes = append(attributes, slog.Any("query_keys", keys))
 		}
 	}
-	return a
+	return attributes
 }
 
 // ServeHTTP implements http.Handler.
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	info := &reqInfo{id: logging.NewRequestID(), start: time.Now(), method: r.Method}
-	info.rec = &recorder{ResponseWriter: w}
-	info.bytesIn = &countingReader{r: r.Body}
-	r.Body = info.bytesIn
-	w = info.rec
-	w.Header().Set(RequestIDHeader, info.id)
+func (server *Server) ServeHTTP(responseWriter http.ResponseWriter, request *http.Request) {
+	info := &requestInfo{id: logging.NewRequestID(), start: time.Now(), method: request.Method}
+	info.responseRecorder = &recorder{ResponseWriter: responseWriter}
+	info.requestBody = &countingReader{source: request.Body}
+	request.Body = info.requestBody
+	responseWriter = info.responseRecorder
+	responseWriter.Header().Set(RequestIDHeader, info.id)
 
-	st := s.state.Load()
-	if st == nil {
-		writeError(w, http.StatusServiceUnavailable, "not_ready", "proxy not ready")
+	state := server.current.Load()
+	if state == nil {
+		writeErrorResponse(responseWriter, http.StatusServiceUnavailable, "not_ready", "proxy not ready")
 		return
 	}
-	if !s.log.Healthy() {
+	if !server.logger.Healthy() {
 		// Fail-closed: without a working audit log nothing is forwarded.
 		// The probe line tells whether the log works again.
-		if err := s.log.Log(logging.Security, slog.LevelWarn, "security.log_recovered", "log writable again after a write error", info.attrs()...); err != nil {
-			writeError(w, http.StatusServiceUnavailable, "log_unavailable", "proxy cannot log, request refused")
+		if logError := server.logger.Log(logging.Security, slog.LevelWarn, "security.log_recovered", "log writable again after a write error", info.attributes()...); logError != nil {
+			writeErrorResponse(responseWriter, http.StatusServiceUnavailable, "log_unavailable", "proxy cannot log, request refused")
 			return
 		}
 	}
 
 	// Agent identity.
-	id := auth.Identify(r.Header, st.cfg.Agents)
+	identity := auth.Identify(request.Header, state.configuration.Agents)
 	switch {
-	case !id.Found:
-		s.deny(w, info, http.StatusProxyAuthRequired, "security.auth_missing", "auth_missing", "no agent token")
+	case !identity.Found:
+		server.deny(responseWriter, info, http.StatusProxyAuthRequired, "security.auth_missing", "auth_missing", "no agent token")
 		return
-	case id.Agent == nil:
-		s.deny(w, info, http.StatusProxyAuthRequired, "security.auth_invalid", "auth_invalid", "unknown agent token")
-		return
-	}
-	info.agent = id.Agent.Name
-	if addr, err := netip.ParseAddrPort(r.RemoteAddr); err != nil || !id.Agent.AllowsSource(addr.Addr()) {
-		s.deny(w, info, http.StatusProxyAuthRequired, "security.source_mismatch", "source_mismatch", "token used from a source address that is not allowed")
+	case identity.Agent == nil:
+		server.deny(responseWriter, info, http.StatusProxyAuthRequired, "security.auth_invalid", "auth_invalid", "unknown agent token")
 		return
 	}
-
-	if r.Method == http.MethodConnect {
-		s.serveConnect(w, r, st, info)
+	info.agent = identity.Agent.Name
+	if remote, parseError := netip.ParseAddrPort(request.RemoteAddr); parseError != nil || !identity.Agent.AllowsSource(remote.Addr()) {
+		server.deny(responseWriter, info, http.StatusProxyAuthRequired, "security.source_mismatch", "source_mismatch", "token used from a source address that is not allowed")
 		return
 	}
 
-	tg, err := target.Parse(r.RequestURI)
-	if err != nil {
-		var te *target.Error
+	if request.Method == http.MethodConnect {
+		server.serveConnect(responseWriter, request, state, info)
+		return
+	}
+
+	requestTarget, parseError := target.Parse(request.RequestURI)
+	if parseError != nil {
+		var targetError *target.Error
 		reason := "bad_target"
-		if errors.As(err, &te) {
-			reason = te.Reason
+		if errors.As(parseError, &targetError) {
+			reason = targetError.Reason
 		}
-		s.deny(w, info, http.StatusBadRequest, "security.bad_target", reason, "request target not in proxy form or not normalized")
+		server.deny(responseWriter, info, http.StatusBadRequest, "security.bad_target", reason, "request target not in proxy form or not normalized")
 		return
 	}
-	info.tg = tg
+	info.requestTarget = requestTarget
 
-	m, why := st.cfg.Match(config.Request{Agent: info.agent, Method: r.Method, Target: tg})
-	if m == nil {
+	match, denyReason := state.configuration.Match(config.Request{Agent: info.agent, Method: request.Method, Target: requestTarget})
+	if match == nil {
 		detail := "no rule allows this request"
-		if why == config.DenyConflict {
+		if denyReason == config.DenyConflict {
 			detail = "two rules match equally"
 		}
-		s.deny(w, info, http.StatusForbidden, "security.no_rule", why, detail)
+		server.deny(responseWriter, info, http.StatusForbidden, "security.no_rule", denyReason, detail)
 		return
 	}
-	info.rule = m.Rule.ID
-	if m.Rule.LogPathPrefix {
-		info.logPath = m.Prefix
+	info.rule = match.Rule.ID
+	if match.Rule.LogPathPrefix {
+		info.logPath = match.Prefix
 	}
-	if m.Rule.UsesSecret() && !tg.Secure() {
-		s.deny(w, info, http.StatusForbidden, "security.plain_with_secret", "plain_with_secret", "secrets are only sent over TLS")
+	if match.Rule.UsesSecret() && !requestTarget.Secure() {
+		server.deny(responseWriter, info, http.StatusForbidden, "security.plain_with_secret", "plain_with_secret", "secrets are only sent over TLS")
 		return
 	}
 
-	if m.GitOp == gitproto.ReceivePack {
-		if !s.checkPush(w, r, m, info) {
+	if match.GitOp == gitproto.ReceivePack {
+		if !server.checkPush(responseWriter, request, match, info) {
 			return
 		}
 	}
 
-	s.forward(w, r, st, st.rules[m.Rule], m.Rule, info, id.Header)
+	server.forward(responseWriter, request, state, state.rules[match.Rule], match.Rule, info, identity.Header)
 }
 
 // checkPush reads the ref updates of a push and rejects refs the rule
 // does not allow. The body is restored for forwarding.
-func (s *Server) checkPush(w http.ResponseWriter, r *http.Request, m *config.Match, info *reqInfo) bool {
-	if ce := r.Header.Get("Content-Encoding"); ce != "" && ce != "identity" {
-		s.deny(w, info, http.StatusForbidden, "security.git_ref_denied", "push_encoded", "compressed push requests cannot be checked")
+func (server *Server) checkPush(responseWriter http.ResponseWriter, request *http.Request, match *config.Match, info *requestInfo) bool {
+	if contentEncoding := request.Header.Get("Content-Encoding"); contentEncoding != "" && contentEncoding != "identity" {
+		server.deny(responseWriter, info, http.StatusForbidden, "security.git_ref_denied", "push_encoded", "compressed push requests cannot be checked")
 		return false
 	}
-	updates, consumed, err := gitproto.ReadCommands(r.Body)
-	if err != nil {
-		s.deny(w, info, http.StatusForbidden, "security.git_ref_denied", "push_unreadable", "push commands could not be read")
+	updates, consumed, readError := gitproto.ReadCommands(request.Body)
+	if readError != nil {
+		server.deny(responseWriter, info, http.StatusForbidden, "security.git_ref_denied", "push_unreadable", "push commands could not be read")
 		return false
 	}
-	for _, u := range updates {
-		if !m.Rule.Git.AllowsRef(u.Ref) {
-			s.deny(w, info, http.StatusForbidden, "security.git_ref_denied", "ref_not_allowed", "push to a ref that is not allowed", slog.String("ref", u.Ref))
+	for _, update := range updates {
+		if !match.Rule.Git.AllowsRef(update.Ref) {
+			server.deny(responseWriter, info, http.StatusForbidden, "security.git_ref_denied", "ref_not_allowed", "push to a ref that is not allowed", slog.String("ref", update.Ref))
 			return false
 		}
 	}
-	r.Body = &joinedBody{Reader: io.MultiReader(bytes.NewReader(consumed), r.Body), closer: r.Body}
+	request.Body = &joinedBody{Reader: io.MultiReader(bytes.NewReader(consumed), request.Body), closer: request.Body}
 	return true
 }
 
@@ -241,30 +246,30 @@ type joinedBody struct {
 	closer io.Closer
 }
 
-func (j *joinedBody) Close() error { return j.closer.Close() }
+func (body *joinedBody) Close() error { return body.closer.Close() }
 
 // deny logs a security line and an access line (unless suppressed) and
 // answers with a generic JSON error.
-func (s *Server) deny(w http.ResponseWriter, info *reqInfo, status int, event, reason, detail string, extra ...slog.Attr) {
+func (server *Server) deny(responseWriter http.ResponseWriter, info *requestInfo, status int, event, reason, detail string, extra ...slog.Attr) {
 	info.denied = true
-	s.metrics.Increment("secretkeeper_denied_total", "reason", reason)
-	key := info.agent + "|" + info.tg.Authority() + "|" + reason
-	if s.log.AllowDenial(key, slog.String("agent", info.agent), slog.String("reason", reason)) {
-		attrs := append(info.attrs(), slog.String("reason", reason), slog.String("detail", detail))
-		attrs = append(attrs, extra...)
-		err := s.log.Log(logging.Security, slog.LevelWarn, event, detail, attrs...)
-		if err != nil {
+	server.metrics.Increment("secretkeeper_denied_total", "reason", reason)
+	key := info.agent + "|" + info.requestTarget.Authority() + "|" + reason
+	if server.logger.AllowDenial(key, slog.String("agent", info.agent), slog.String("reason", reason)) {
+		attributes := append(info.attributes(), slog.String("reason", reason), slog.String("detail", detail))
+		attributes = append(attributes, extra...)
+		logError := server.logger.Log(logging.Security, slog.LevelWarn, event, detail, attributes...)
+		if logError != nil {
 			status, reason = http.StatusServiceUnavailable, "log_unavailable"
 		}
 		defer func() {
-			_ = s.log.Log(logging.Access, slog.LevelInfo, "access.denied", "request denied", append(info.attrs(),
+			_ = server.logger.Log(logging.Access, slog.LevelInfo, "access.denied", "request denied", append(info.attributes(),
 				slog.Int("status", status), slog.String("reason", reason), slog.Int64("duration_ms", time.Since(info.start).Milliseconds()))...)
 		}()
 	}
 	if status == http.StatusProxyAuthRequired {
-		w.Header().Set("Proxy-Authenticate", `Basic realm="secretkeeper"`)
+		responseWriter.Header().Set("Proxy-Authenticate", `Basic realm="secretkeeper"`)
 	}
-	writeError(w, status, reason, publicMessage(status))
+	writeErrorResponse(responseWriter, status, reason, publicMessage(status))
 }
 
 func publicMessage(status int) string {
@@ -284,78 +289,84 @@ func publicMessage(status int) string {
 	}
 }
 
-func writeError(w http.ResponseWriter, status int, code, msg string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": code, "message": msg}})
+func writeErrorResponse(responseWriter http.ResponseWriter, status int, code, message string) {
+	responseWriter.Header().Set("Content-Type", "application/json")
+	responseWriter.Header().Set("Cache-Control", "no-store")
+	responseWriter.WriteHeader(status)
+	_ = json.NewEncoder(responseWriter).Encode(map[string]any{"error": map[string]string{"code": code, "message": message}})
 }
 
 // forward sends the request upstream through the rule's transport.
-func (s *Server) forward(w http.ResponseWriter, r *http.Request, st *state, rs *ruleState, rule *config.Rule, info *reqInfo, tokenHeader string) {
-	tg := info.tg
-	s.metrics.Streams.Add(1)
-	defer s.metrics.Streams.Add(-1)
-	var upStart time.Time
+func (server *Server) forward(responseWriter http.ResponseWriter, request *http.Request, state *configurationState, runtime *ruleRuntime, rule *config.Rule, info *requestInfo, tokenHeader string) {
+	requestTarget := info.requestTarget
+	server.metrics.Streams.Add(1)
+	defer server.metrics.Streams.Add(-1)
+	var upstreamStart time.Time
 
 	defer func() {
-		p := recover()
-		status := info.rec.status
-		if p != nil {
+		panicValue := recover()
+		status := info.responseRecorder.status
+		if panicValue != nil {
 			status = 0 // aborted mid-stream
 		}
 		if info.denied { // logged by deny (SSRF found while dialing)
-			if p != nil {
-				panic(p)
+			if panicValue != nil {
+				panic(panicValue)
 			}
 			return
 		}
-		s.metrics.Increment("secretkeeper_requests_total", "agent", info.agent, "rule", info.rule, "status", strconv.Itoa(status))
-		_ = s.log.Log(logging.Access, slog.LevelInfo, "access.forwarded", "request forwarded", append(info.attrs(),
+		server.metrics.Increment("secretkeeper_requests_total", "agent", info.agent, "rule", info.rule, "status", strconv.Itoa(status))
+		_ = server.logger.Log(logging.Access, slog.LevelInfo, "access.forwarded", "request forwarded", append(info.attributes(),
 			slog.Int("status", status),
-			slog.Int64("bytes_in", info.bytesIn.n),
-			slog.Int64("bytes_out", info.rec.bytes),
+			slog.Int64("bytes_in", info.requestBody.count),
+			slog.Int64("bytes_out", info.responseRecorder.bytes),
 			slog.Int64("duration_ms", time.Since(info.start).Milliseconds()),
-			slog.Int64("upstream_ms", info.upMS),
+			slog.Int64("upstream_ms", info.upstreamMilliseconds),
 		)...)
-		if p != nil {
-			panic(p)
+		if panicValue != nil {
+			panic(panicValue)
 		}
 	}()
 
-	rp := &httputil.ReverseProxy{
-		Rewrite: func(pr *httputil.ProxyRequest) {
-			out := pr.Out
-			out.URL = &url.URL{Scheme: tg.HTTPScheme(), Host: tg.Authority(), Path: tg.Path, RawPath: tg.RawPath, RawQuery: tg.RawQuery}
-			out.Host = tg.HostHeader()
-			for name := range out.Header {
+	reverseProxy := &httputil.ReverseProxy{
+		Rewrite: func(proxyRequest *httputil.ProxyRequest) {
+			outgoing := proxyRequest.Out
+			outgoing.URL = &url.URL{
+				Scheme:   requestTarget.HTTPScheme(),
+				Host:     requestTarget.Authority(),
+				Path:     requestTarget.Path,
+				RawPath:  requestTarget.RawPath,
+				RawQuery: requestTarget.RawQuery,
+			}
+			outgoing.Host = requestTarget.HostHeader()
+			for name := range outgoing.Header {
 				if len(name) > 6 && http.CanonicalHeaderKey(name[:6]) == "Proxy-" {
-					out.Header.Del(name)
+					outgoing.Header.Del(name)
 				}
 			}
-			out.Header.Del(tokenHeader)
-			auth.StripTokens(out.Header)
-			inject(out, rule)
+			outgoing.Header.Del(tokenHeader)
+			auth.StripTokens(outgoing.Header)
+			inject(outgoing, rule)
 			if rule.UsesSecret() {
-				out.Header.Set("Accept-Encoding", "identity")
+				outgoing.Header.Set("Accept-Encoding", "identity")
 			}
-			upStart = time.Now()
+			upstreamStart = time.Now()
 		},
-		Transport:     rs.transport,
+		Transport:     runtime.transport,
 		FlushInterval: -1,
 		ErrorLog:      log.New(io.Discard, "", 0), // its messages may contain URLs with secrets
-		ModifyResponse: func(res *http.Response) error {
-			info.upMS = time.Since(upStart).Milliseconds()
-			return s.modifyResponse(res, st, rs, rule, info)
+		ModifyResponse: func(response *http.Response) error {
+			info.upstreamMilliseconds = time.Since(upstreamStart).Milliseconds()
+			return server.modifyResponse(response, state, runtime, rule, info)
 		},
-		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
-			if !upStart.IsZero() {
-				info.upMS = time.Since(upStart).Milliseconds()
+		ErrorHandler: func(errorResponseWriter http.ResponseWriter, _ *http.Request, upstreamFailure error) {
+			if !upstreamStart.IsZero() {
+				info.upstreamMilliseconds = time.Since(upstreamStart).Milliseconds()
 			}
-			s.upstreamError(w, info, err)
+			server.upstreamError(errorResponseWriter, info, upstreamFailure)
 		},
 	}
-	rp.ServeHTTP(w, r)
+	reverseProxy.ServeHTTP(responseWriter, request)
 }
 
 // recorder records the status and body size of the response.
@@ -365,34 +376,36 @@ type recorder struct {
 	bytes  int64
 }
 
-func (r *recorder) WriteHeader(code int) {
-	if r.status == 0 && (code >= 200 || code == http.StatusSwitchingProtocols) {
-		r.status = code
+func (responseRecorder *recorder) WriteHeader(statusCode int) {
+	if responseRecorder.status == 0 && (statusCode >= 200 || statusCode == http.StatusSwitchingProtocols) {
+		responseRecorder.status = statusCode
 	}
-	r.ResponseWriter.WriteHeader(code)
+	responseRecorder.ResponseWriter.WriteHeader(statusCode)
 }
 
-func (r *recorder) Write(b []byte) (int, error) {
-	if r.status == 0 {
-		r.status = http.StatusOK
+func (responseRecorder *recorder) Write(data []byte) (int, error) {
+	if responseRecorder.status == 0 {
+		responseRecorder.status = http.StatusOK
 	}
-	n, err := r.ResponseWriter.Write(b)
-	r.bytes += int64(n)
-	return n, err
+	written, writeError := responseRecorder.ResponseWriter.Write(data)
+	responseRecorder.bytes += int64(written)
+	return written, writeError
 }
 
 // Unwrap lets http.ResponseController reach Flush and Hijack.
-func (r *recorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+func (responseRecorder *recorder) Unwrap() http.ResponseWriter {
+	return responseRecorder.ResponseWriter
+}
 
 type countingReader struct {
-	r io.ReadCloser
-	n int64
+	source io.ReadCloser
+	count  int64
 }
 
-func (c *countingReader) Read(p []byte) (int, error) {
-	n, err := c.r.Read(p)
-	c.n += int64(n)
-	return n, err
+func (reader *countingReader) Read(buffer []byte) (int, error) {
+	read, readError := reader.source.Read(buffer)
+	reader.count += int64(read)
+	return read, readError
 }
 
-func (c *countingReader) Close() error { return c.r.Close() }
+func (reader *countingReader) Close() error { return reader.source.Close() }

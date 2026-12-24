@@ -22,27 +22,29 @@ import (
 	"time"
 )
 
-// echo records the last request and answers with JSON describing it.
-type echo struct {
-	mu   sync.Mutex
-	last *http.Request
+// echoHandler records the last request and answers with JSON describing it.
+type echoHandler struct {
+	mutex sync.Mutex
+	last  *http.Request
 }
 
-func (e *echo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	e.mu.Lock()
-	e.last = r.Clone(r.Context())
-	e.mu.Unlock()
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"path": r.URL.EscapedPath(), "query": r.URL.RawQuery, "proto": r.Proto})
+func (handler *echoHandler) ServeHTTP(responseWriter http.ResponseWriter, request *http.Request) {
+	handler.mutex.Lock()
+	handler.last = request.Clone(request.Context())
+	handler.mutex.Unlock()
+	responseWriter.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(responseWriter).Encode(map[string]any{
+		"path": request.URL.EscapedPath(), "query": request.URL.RawQuery, "proto": request.Proto,
+	})
 }
 
-func (e *echo) req() *http.Request {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.last
+func (handler *echoHandler) lastRequest() *http.Request {
+	handler.mutex.Lock()
+	defer handler.mutex.Unlock()
+	return handler.last
 }
 
-func basicService(p string, extra string) string {
+func basicService(port string, extra string) string {
 	return fmt.Sprintf(`services:
   - name: up
     agents: [a]
@@ -55,64 +57,64 @@ func basicService(p string, extra string) string {
 %s
     methods: [GET, POST]
     paths: [/v1/]
-`, p, extra)
+`, port, extra)
 }
 
-func TestHeaderInjection(t *testing.T) {
-	e := &echo{}
-	up, roots := tlsUpstream(t, e, true)
-	h := newHarness(t, basicService(port(up), ""), harnessOpts{roots: roots})
+func TestHeaderInjection(test *testing.T) {
+	echo := &echoHandler{}
+	upstream, roots := tlsUpstream(test, echo, true)
+	testHarness := newHarness(test, basicService(upstreamPort(upstream), ""), harnessOptions{roots: roots})
 
-	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, h.url(up, "/v1/messages?b=2&a=1"), nil)
-	req.Header.Add("X-Api-Key", "client-value-1")
-	req.Header.Add("X-Api-Key", "client-value-2")
-	req.Header.Set("Proxy-Connection", "keep-alive")
-	req.Header.Set("Proxy-Foo", "bar")
-	req.Header.Set("X-Forwarded-For", "1.2.3.4")
-	req.Header.Set("Authorization", "Bearer "+h.tokens["a"]) // a second token copy
-	res, body := h.do(req, "a")
-	if res.StatusCode != http.StatusOK {
-		t.Fatalf("status %d: %s", res.StatusCode, body)
+	request, _ := http.NewRequestWithContext(test.Context(), http.MethodGet, testHarness.proxyURL(upstream, "/v1/messages?b=2&a=1"), nil)
+	request.Header.Add("X-Api-Key", "client-value-1")
+	request.Header.Add("X-Api-Key", "client-value-2")
+	request.Header.Set("Proxy-Connection", "keep-alive")
+	request.Header.Set("Proxy-Foo", "bar")
+	request.Header.Set("X-Forwarded-For", "1.2.3.4")
+	request.Header.Set("Authorization", "Bearer "+testHarness.tokens["a"]) // a second token copy
+	response, body := testHarness.send(request, "a")
+	if response.StatusCode != http.StatusOK {
+		test.Fatalf("status %d: %s", response.StatusCode, body)
 	}
-	got := e.req()
-	if v := got.Header.Values("X-Api-Key"); len(v) != 1 || v[0] != canary+"-up" {
-		t.Errorf("X-Api-Key not replaced: %d values", len(v))
+	received := echo.lastRequest()
+	if values := received.Header.Values("X-Api-Key"); len(values) != 1 || values[0] != canary+"-up" {
+		test.Errorf("X-Api-Key not replaced: %d values", len(values))
 	}
-	for name, vals := range got.Header {
-		for _, v := range vals {
-			if strings.Contains(v, "skp_") {
-				t.Errorf("agent token sent upstream in %s", name)
+	for name, values := range received.Header {
+		for _, value := range values {
+			if strings.Contains(value, "skp_") {
+				test.Errorf("agent token sent upstream in %s", name)
 			}
 		}
 		if strings.HasPrefix(name, "Proxy-") || name == "X-Forwarded-For" || name == "Forwarded" {
-			t.Errorf("header %s sent upstream", name)
+			test.Errorf("header %s sent upstream", name)
 		}
 	}
-	if got.Host != "127.0.0.1:"+port(up) {
-		t.Errorf("Host = %q", got.Host)
+	if received.Host != "127.0.0.1:"+upstreamPort(upstream) {
+		test.Errorf("Host = %q", received.Host)
 	}
-	if got.ProtoMajor != 2 {
-		t.Errorf("upstream used %s, want HTTP/2", got.Proto)
+	if received.ProtoMajor != 2 {
+		test.Errorf("upstream used %s, want HTTP/2", received.Proto)
 	}
 	var echoed struct{ Query string }
 	_ = json.Unmarshal([]byte(body), &echoed)
 	if echoed.Query != "b=2&a=1" {
-		t.Errorf("query not passed raw: %s", body)
+		test.Errorf("query not passed raw: %s", body)
 	}
-	if res.Header.Get(RequestIDHeader) == "" {
-		t.Error("no request id")
+	if response.Header.Get(RequestIDHeader) == "" {
+		test.Error("no request id")
 	}
-	if !strings.Contains(h.logs.String(), `"event":"access.forwarded"`) || !strings.Contains(h.logs.String(), `"query_keys":["a","b"]`) {
-		t.Errorf("access line missing: %s", h.logs.String())
+	if !strings.Contains(testHarness.logs.String(), `"event":"access.forwarded"`) || !strings.Contains(testHarness.logs.String(), `"query_keys":["a","b"]`) {
+		test.Errorf("access line missing: %s", testHarness.logs.String())
 	}
 }
 
-func TestDenials(t *testing.T) {
-	e := &echo{}
-	up, roots := tlsUpstream(t, e, false)
-	h := newHarness(t, basicService(port(up), ""), harnessOpts{roots: roots})
-	base := h.url(up, "")
-	tests := []struct {
+func TestDenials(test *testing.T) {
+	echo := &echoHandler{}
+	upstream, roots := tlsUpstream(test, echo, false)
+	testHarness := newHarness(test, basicService(upstreamPort(upstream), ""), harnessOptions{roots: roots})
+	base := testHarness.proxyURL(upstream, "")
+	testCases := []struct {
 		name, url, agent string
 		token            string
 		status           int
@@ -122,339 +124,343 @@ func TestDenials(t *testing.T) {
 		{"bad token", base + "/v1/x", "", "skp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", 407, "security.auth_invalid"},
 		{"wrong source", base + "/v1/x", "b", "", 407, "security.source_mismatch"},
 		{"no rule path", base + "/v2/x", "a", "", 403, "security.no_rule"},
-		{"wrong port", h.proxy.URL + "/https/127.0.0.1/1/v1/x", "a", "", 403, "security.no_rule"},
+		{"wrong port", testHarness.proxy.URL + "/https/127.0.0.1/1/v1/x", "a", "", 403, "security.no_rule"},
 		{"dot segment", base + "/v1/%2e%2e/admin", "a", "", 400, "security.bad_target"},
-		{"userinfo", h.proxy.URL + "/https/127.0.0.1@evil.example/443/v1/x", "a", "", 400, "security.bad_target"},
-		{"http scheme", h.proxy.URL + "/http/127.0.0.1/" + port(up) + "/v1/x", "a", "", 403, "security.no_rule"},
+		{"userinfo", testHarness.proxy.URL + "/https/127.0.0.1@evil.example/443/v1/x", "a", "", 400, "security.bad_target"},
+		{"http scheme", testHarness.proxy.URL + "/http/127.0.0.1/" + upstreamPort(upstream) + "/v1/x", "a", "", 403, "security.no_rule"},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			before := len(h.logs.String())
-			req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, tt.url, nil)
-			if tt.token != "" {
-				req.Header.Set("X-Api-Key", tt.token)
+	for _, testCase := range testCases {
+		test.Run(testCase.name, func(test *testing.T) {
+			before := len(testHarness.logs.String())
+			request, _ := http.NewRequestWithContext(test.Context(), http.MethodGet, testCase.url, nil)
+			if testCase.token != "" {
+				request.Header.Set("X-Api-Key", testCase.token)
 			}
-			res, body := h.do(req, tt.agent)
-			if res.StatusCode != tt.status {
-				t.Fatalf("status %d, want %d: %s", res.StatusCode, tt.status, body)
+			response, body := testHarness.send(request, testCase.agent)
+			if response.StatusCode != testCase.status {
+				test.Fatalf("status %d, want %d: %s", response.StatusCode, testCase.status, body)
 			}
-			logs := h.logs.String()[before:]
-			if !strings.Contains(logs, `"event":"`+tt.event+`"`) || !strings.Contains(logs, `"event":"access.denied"`) {
-				t.Errorf("missing %s: %s", tt.event, logs)
+			logs := testHarness.logs.String()[before:]
+			if !strings.Contains(logs, `"event":"`+testCase.event+`"`) || !strings.Contains(logs, `"event":"access.denied"`) {
+				test.Errorf("missing %s: %s", testCase.event, logs)
 			}
 			if strings.Contains(body, "up") && strings.Contains(body, "rule") {
-				t.Errorf("error body reveals rule details: %s", body)
+				test.Errorf("error body reveals rule details: %s", body)
 			}
 		})
 	}
-	if e.req() != nil {
-		t.Fatal("a denied request reached the upstream")
+	if echo.lastRequest() != nil {
+		test.Fatal("a denied request reached the upstream")
 	}
 }
 
-func TestSSRFBlocked(t *testing.T) {
-	e := &echo{}
-	up, roots := tlsUpstream(t, e, false)
+func TestSSRFBlocked(test *testing.T) {
+	echo := &echoHandler{}
+	upstream, roots := tlsUpstream(test, echo, false)
 	// no private_cidrs: 127.0.0.1 must not be reachable
-	yaml := strings.Replace(basicService(port(up), ""), "    private_cidrs: [127.0.0.1/32]\n", "", 1)
-	h := newHarness(t, yaml, harnessOpts{roots: roots})
-	res, _ := h.get(h.url(up, "/v1/x"), "a")
-	if res.StatusCode != 403 || !strings.Contains(h.logs.String(), "security.ssrf_blocked") {
-		t.Fatalf("status %d, logs %s", res.StatusCode, h.logs.String())
+	yaml := strings.Replace(basicService(upstreamPort(upstream), ""), "    private_cidrs: [127.0.0.1/32]\n", "", 1)
+	testHarness := newHarness(test, yaml, harnessOptions{roots: roots})
+	response, _ := testHarness.get(testHarness.proxyURL(upstream, "/v1/x"), "a")
+	if response.StatusCode != 403 || !strings.Contains(testHarness.logs.String(), "security.ssrf_blocked") {
+		test.Fatalf("status %d, logs %s", response.StatusCode, testHarness.logs.String())
 	}
-	if strings.Count(h.logs.String(), `"class":"access"`) != 1 {
-		t.Errorf("want exactly one access line: %s", h.logs.String())
+	if strings.Count(testHarness.logs.String(), `"class":"access"`) != 1 {
+		test.Errorf("want exactly one access line: %s", testHarness.logs.String())
 	}
-	if e.req() != nil {
-		t.Fatal("request reached the upstream")
+	if echo.lastRequest() != nil {
+		test.Fatal("request reached the upstream")
 	}
 }
 
-func TestBlocked(t *testing.T) {
-	for addr, want := range map[string]bool{
+func TestBlocked(test *testing.T) {
+	for address, want := range map[string]bool{
 		"127.0.0.1": true, "10.1.2.3": true, "169.254.169.254": true, "100.64.0.1": true, "0.0.0.0": true,
 		"::1": true, "fe80::1": true, "fc00::1": true, "::ffff:10.0.0.1": true, "64:ff9b::a00:1": true,
 		"2002:a00:1::": true, "224.0.0.1": true, "8.8.8.8": false, "2606:4700::1111": false,
 	} {
-		if got := Blocked(netip.MustParseAddr(addr)); got != want {
-			t.Errorf("Blocked(%s) = %v", addr, got)
+		if blocked := Blocked(netip.MustParseAddr(address)); blocked != want {
+			test.Errorf("Blocked(%s) = %v", address, blocked)
 		}
 	}
 }
 
-func TestTLSVerification(t *testing.T) {
-	e := &echo{}
-	up, _ := tlsUpstream(t, e, false)
-	h := newHarness(t, basicService(port(up), ""), harnessOpts{}) // system roots only
-	res, _ := h.get(h.url(up, "/v1/x"), "a")
-	if res.StatusCode != http.StatusBadGateway || !strings.Contains(h.logs.String(), `"event":"upstream.tls_failed"`) {
-		t.Fatalf("status %d: %s", res.StatusCode, h.logs.String())
+func TestTLSVerification(test *testing.T) {
+	echo := &echoHandler{}
+	upstream, _ := tlsUpstream(test, echo, false)
+	testHarness := newHarness(test, basicService(upstreamPort(upstream), ""), harnessOptions{}) // system roots only
+	response, _ := testHarness.get(testHarness.proxyURL(upstream, "/v1/x"), "a")
+	if response.StatusCode != http.StatusBadGateway || !strings.Contains(testHarness.logs.String(), `"event":"upstream.tls_failed"`) {
+		test.Fatalf("status %d: %s", response.StatusCode, testHarness.logs.String())
 	}
-	if e.req() != nil {
-		t.Fatal("request sent despite invalid certificate")
+	if echo.lastRequest() != nil {
+		test.Fatal("request sent despite invalid certificate")
 	}
 }
 
-func TestResponseRedaction(t *testing.T) {
-	secret := canary + "-up"
-	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/json", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("X-Echo", "key="+secret)
-		w.Header().Set("X-"+secret, "1")
-		_, _ = io.WriteString(w, `{"key":"`+secret+`","n":1}`)
+func TestResponseRedaction(test *testing.T) {
+	secretValue := canary + "-up"
+	router := http.NewServeMux()
+	router.HandleFunc("/v1/json", func(responseWriter http.ResponseWriter, _ *http.Request) {
+		responseWriter.Header().Set("Content-Type", "application/json")
+		responseWriter.Header().Set("X-Echo", "key="+secretValue)
+		responseWriter.Header().Set("X-"+secretValue, "1")
+		_, _ = io.WriteString(responseWriter, `{"key":"`+secretValue+`","n":1}`)
 	})
-	mux.HandleFunc("/v1/gzip", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain")
-		w.Header().Set("Content-Encoding", "gzip")
-		zw := gzip.NewWriter(w)
-		_, _ = io.WriteString(zw, "token="+secret)
-		_ = zw.Close()
+	router.HandleFunc("/v1/gzip", func(responseWriter http.ResponseWriter, _ *http.Request) {
+		responseWriter.Header().Set("Content-Type", "text/plain")
+		responseWriter.Header().Set("Content-Encoding", "gzip")
+		gzipWriter := gzip.NewWriter(responseWriter)
+		_, _ = io.WriteString(gzipWriter, "token="+secretValue)
+		_ = gzipWriter.Close()
 	})
-	mux.HandleFunc("/v1/br", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain")
-		w.Header().Set("Content-Encoding", "br")
-		_, _ = io.WriteString(w, "xx")
+	router.HandleFunc("/v1/br", func(responseWriter http.ResponseWriter, _ *http.Request) {
+		responseWriter.Header().Set("Content-Type", "text/plain")
+		responseWriter.Header().Set("Content-Encoding", "br")
+		_, _ = io.WriteString(responseWriter, "xx")
 	})
-	mux.HandleFunc("/v1/binary", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
-		_, _ = io.WriteString(w, "PACK-binary-data")
+	router.HandleFunc("/v1/binary", func(responseWriter http.ResponseWriter, _ *http.Request) {
+		responseWriter.Header().Set("Content-Type", "application/x-git-upload-pack-result")
+		_, _ = io.WriteString(responseWriter, "PACK-binary-data")
 	})
-	mux.HandleFunc("/v1/accept", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, "ae="+r.Header.Get("Accept-Encoding"))
+	router.HandleFunc("/v1/accept", func(responseWriter http.ResponseWriter, request *http.Request) {
+		_, _ = io.WriteString(responseWriter, "ae="+request.Header.Get("Accept-Encoding"))
 	})
-	up, roots := tlsUpstream(t, mux, false)
-	h := newHarness(t, basicService(port(up), ""), harnessOpts{roots: roots})
+	upstream, roots := tlsUpstream(test, router, false)
+	testHarness := newHarness(test, basicService(upstreamPort(upstream), ""), harnessOptions{roots: roots})
 
-	res, body := h.get(h.url(up, "/v1/json"), "a")
-	if body != `{"key":"[REDACTED:up]","n":1}` || res.Header.Get("X-Echo") != "key=[REDACTED:up]" {
-		t.Errorf("json: %q, header %q", body, res.Header.Get("X-Echo"))
+	response, body := testHarness.get(testHarness.proxyURL(upstream, "/v1/json"), "a")
+	if body != `{"key":"[REDACTED:up]","n":1}` || response.Header.Get("X-Echo") != "key=[REDACTED:up]" {
+		test.Errorf("json: %q, header %q", body, response.Header.Get("X-Echo"))
 	}
-	for name := range res.Header {
+	for name := range response.Header {
 		if strings.Contains(strings.ToLower(name), strings.ToLower(canary)) {
-			t.Errorf("header name with secret kept")
+			test.Errorf("header name with secret kept")
 		}
 	}
-	if !strings.Contains(h.logs.String(), `"event":"security.secret_redacted"`) || !strings.Contains(h.logs.String(), `"location":"body"`) {
-		t.Errorf("redaction not logged: %s", h.logs.String())
+	if !strings.Contains(testHarness.logs.String(), `"event":"security.secret_redacted"`) || !strings.Contains(testHarness.logs.String(), `"location":"body"`) {
+		test.Errorf("redaction not logged: %s", testHarness.logs.String())
 	}
 
-	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, h.url(up, "/v1/gzip"), nil)
-	req.Header.Set("Accept-Encoding", "gzip")
-	res, body = h.do(req, "a")
-	if body != "token=[REDACTED:up]" || res.Header.Get("Content-Encoding") != "" {
-		t.Errorf("gzip: %q %q", body, res.Header.Get("Content-Encoding"))
+	request, _ := http.NewRequestWithContext(test.Context(), http.MethodGet, testHarness.proxyURL(upstream, "/v1/gzip"), nil)
+	request.Header.Set("Accept-Encoding", "gzip")
+	response, body = testHarness.send(request, "a")
+	if body != "token=[REDACTED:up]" || response.Header.Get("Content-Encoding") != "" {
+		test.Errorf("gzip: %q %q", body, response.Header.Get("Content-Encoding"))
 	}
 
-	res, _ = h.get(h.url(up, "/v1/br"), "a")
-	if res.StatusCode != http.StatusBadGateway {
-		t.Errorf("unsupported encoding: %d", res.StatusCode)
+	response, _ = testHarness.get(testHarness.proxyURL(upstream, "/v1/br"), "a")
+	if response.StatusCode != http.StatusBadGateway {
+		test.Errorf("unsupported encoding: %d", response.StatusCode)
 	}
 
-	if _, body = h.get(h.url(up, "/v1/binary"), "a"); body != "PACK-binary-data" {
-		t.Errorf("binary changed: %q", body)
+	if _, body = testHarness.get(testHarness.proxyURL(upstream, "/v1/binary"), "a"); body != "PACK-binary-data" {
+		test.Errorf("binary changed: %q", body)
 	}
-	if _, body = h.get(h.url(up, "/v1/accept"), "a"); body != "ae=identity" {
-		t.Errorf("Accept-Encoding: %q", body)
+	if _, body = testHarness.get(testHarness.proxyURL(upstream, "/v1/accept"), "a"); body != "ae=identity" {
+		test.Errorf("Accept-Encoding: %q", body)
 	}
 }
 
-func TestSSEStreaming(t *testing.T) {
+func TestSSEStreaming(test *testing.T) {
 	gap := 150 * time.Millisecond
-	up, roots := tlsUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		for i := range 3 {
-			_, _ = fmt.Fprintf(w, "event: n\ndata: {\"i\":%d}\n\n", i)
-			w.(http.Flusher).Flush()
+	upstream, roots := tlsUpstream(test, http.HandlerFunc(func(responseWriter http.ResponseWriter, _ *http.Request) {
+		responseWriter.Header().Set("Content-Type", "text/event-stream")
+		for index := range 3 {
+			_, _ = fmt.Fprintf(responseWriter, "event: n\ndata: {\"i\":%d}\n\n", index)
+			responseWriter.(http.Flusher).Flush()
 			time.Sleep(gap) // the upstream's pacing, not a wait in the test
 		}
 	}), false)
-	h := newHarness(t, basicService(port(up), ""), harnessOpts{roots: roots})
-	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, h.url(up, "/v1/stream"), nil)
-	req.Header.Set("Proxy-Authorization", "Bearer "+h.tokens["a"])
+	testHarness := newHarness(test, basicService(upstreamPort(upstream), ""), harnessOptions{roots: roots})
+	request, _ := http.NewRequestWithContext(test.Context(), http.MethodGet, testHarness.proxyURL(upstream, "/v1/stream"), nil)
+	request.Header.Set("Proxy-Authorization", "Bearer "+testHarness.tokens["a"])
 	start := time.Now()
-	res, err := http.DefaultTransport.RoundTrip(req)
-	if err != nil {
-		t.Fatal(err)
+	response, roundTripError := http.DefaultTransport.RoundTrip(request)
+	if roundTripError != nil {
+		test.Fatal(roundTripError)
 	}
-	defer func() { _ = res.Body.Close() }()
-	br := bufio.NewReader(res.Body)
-	for i := range 3 {
+	defer func() { _ = response.Body.Close() }()
+	bodyReader := bufio.NewReader(response.Body)
+	for index := range 3 {
 		for {
-			line, err := br.ReadString('\n')
-			if err != nil {
-				t.Fatal(err)
+			line, readError := bodyReader.ReadString('\n')
+			if readError != nil {
+				test.Fatal(readError)
 			}
 			if line == "\n" {
 				break
 			}
 		}
-		// Event i arrives after about i gaps, not at the end of the stream.
-		if el := time.Since(start); el > time.Duration(i)*gap+gap/2+100*time.Millisecond {
-			t.Errorf("event %d after %v: buffered", i, el)
+		// Event index arrives after about index gaps, not at the end of the stream.
+		if elapsed := time.Since(start); elapsed > time.Duration(index)*gap+gap/2+100*time.Millisecond {
+			test.Errorf("event %d after %v: buffered", index, elapsed)
 		}
 	}
 }
 
-func TestRedirectRewrite(t *testing.T) {
-	var upURL string
-	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/abs", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Location", upURL+"/v1/next?x=1&key=leaked")
-		w.Header().Set("Link", `<`+upURL+`/v1/page2>; rel="next", <https://other.example/x>; rel="other"`)
-		w.WriteHeader(http.StatusFound)
+func TestRedirectRewrite(test *testing.T) {
+	var upstreamURL string
+	router := http.NewServeMux()
+	router.HandleFunc("/v1/abs", func(responseWriter http.ResponseWriter, _ *http.Request) {
+		responseWriter.Header().Set("Location", upstreamURL+"/v1/next?x=1&key=leaked")
+		responseWriter.Header().Set("Link", `<`+upstreamURL+`/v1/page2>; rel="next", <https://other.example/x>; rel="other"`)
+		responseWriter.WriteHeader(http.StatusFound)
 	})
-	mux.HandleFunc("/v1/rel", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Location", "/v1/elsewhere")
-		w.WriteHeader(http.StatusMovedPermanently)
+	router.HandleFunc("/v1/rel", func(responseWriter http.ResponseWriter, _ *http.Request) {
+		responseWriter.Header().Set("Location", "/v1/elsewhere")
+		responseWriter.WriteHeader(http.StatusMovedPermanently)
 	})
-	mux.HandleFunc("/v1/foreign", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Location", "https://other.example/path?key=abc")
-		w.WriteHeader(http.StatusFound)
+	router.HandleFunc("/v1/foreign", func(responseWriter http.ResponseWriter, _ *http.Request) {
+		responseWriter.Header().Set("Location", "https://other.example/path?key=abc")
+		responseWriter.WriteHeader(http.StatusFound)
 	})
-	up, roots := tlsUpstream(t, mux, false)
-	upURL = up.URL
-	yaml := strings.Replace(basicService(port(up), ""), "      - header: X-Api-Key\n        value: \"{secret}\"\n",
+	upstream, roots := tlsUpstream(test, router, false)
+	upstreamURL = upstream.URL
+	yaml := strings.Replace(basicService(upstreamPort(upstream), ""), "      - header: X-Api-Key\n        value: \"{secret}\"\n",
 		"      - query: key\n        value: \"{secret}\"\n", 1)
-	h := newHarness(t, yaml, harnessOpts{roots: roots})
-	base := "/https/127.0.0.1/" + port(up)
+	testHarness := newHarness(test, yaml, harnessOptions{roots: roots})
+	base := "/https/127.0.0.1/" + upstreamPort(upstream)
 
-	res, _ := h.get(h.proxy.URL+base+"/v1/abs?key=client", "a")
-	if loc := res.Header.Get("Location"); loc != base+"/v1/next?x=1" {
-		t.Errorf("Location = %q", loc)
+	response, _ := testHarness.get(testHarness.proxy.URL+base+"/v1/abs?key=client", "a")
+	if location := response.Header.Get("Location"); location != base+"/v1/next?x=1" {
+		test.Errorf("Location = %q", location)
 	}
-	if l := res.Header.Get("Link"); l != `<`+base+`/v1/page2>; rel="next", <https://other.example/x>; rel="other"` {
-		t.Errorf("Link = %q", l)
+	if link := response.Header.Get("Link"); link != `<`+base+`/v1/page2>; rel="next", <https://other.example/x>; rel="other"` {
+		test.Errorf("Link = %q", link)
 	}
-	res, _ = h.get(h.proxy.URL+base+"/v1/rel", "a")
-	if loc := res.Header.Get("Location"); loc != base+"/v1/elsewhere" {
-		t.Errorf("relative Location = %q", loc)
+	response, _ = testHarness.get(testHarness.proxy.URL+base+"/v1/rel", "a")
+	if location := response.Header.Get("Location"); location != base+"/v1/elsewhere" {
+		test.Errorf("relative Location = %q", location)
 	}
-	res, _ = h.get(h.proxy.URL+base+"/v1/foreign", "a")
-	if loc := res.Header.Get("Location"); loc != "https://other.example/path" {
-		t.Errorf("foreign Location = %q", loc)
+	response, _ = testHarness.get(testHarness.proxy.URL+base+"/v1/foreign", "a")
+	if location := response.Header.Get("Location"); location != "https://other.example/path" {
+		test.Errorf("foreign Location = %q", location)
 	}
 }
 
-func TestQueryAndBasicInjection(t *testing.T) {
-	e := &echo{}
-	up, roots := tlsUpstream(t, e, false)
-	yaml := strings.Replace(basicService(port(up), ""), "      - header: X-Api-Key\n        value: \"{secret}\"\n",
+func TestQueryAndBasicInjection(test *testing.T) {
+	echo := &echoHandler{}
+	upstream, roots := tlsUpstream(test, echo, false)
+	yaml := strings.Replace(basicService(upstreamPort(upstream), ""), "      - header: X-Api-Key\n        value: \"{secret}\"\n",
 		"      - query: token\n        value: \"{secret}\"\n      - basic: {user: x-access-token, password: \"{secret}\"}\n", 1)
-	h := newHarness(t, yaml, harnessOpts{roots: roots})
-	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, h.url(up, "/v1/ws?a=1&TOKEN=mine&token=x&b=2"), nil)
-	req.Header.Set("Authorization", "Basic Zm9vOmJhcg==")
-	res, _ := h.do(req, "a")
-	if res.StatusCode != 200 {
-		t.Fatalf("status %d", res.StatusCode)
+	testHarness := newHarness(test, yaml, harnessOptions{roots: roots})
+	request, _ := http.NewRequestWithContext(test.Context(), http.MethodGet, testHarness.proxyURL(upstream, "/v1/ws?a=1&TOKEN=mine&token=x&b=2"), nil)
+	request.Header.Set("Authorization", "Basic Zm9vOmJhcg==")
+	response, _ := testHarness.send(request, "a")
+	if response.StatusCode != 200 {
+		test.Fatalf("status %d", response.StatusCode)
 	}
-	got := e.req()
-	q, _ := url.ParseQuery(got.URL.RawQuery)
-	if len(q["token"]) != 1 || q.Get("token") != canary+"-up" || q.Get("TOKEN") != "" || q.Get("a") != "1" || q.Get("b") != "2" {
-		t.Errorf("query = %q", got.URL.RawQuery)
+	received := echo.lastRequest()
+	query, _ := url.ParseQuery(received.URL.RawQuery)
+	if len(query["token"]) != 1 || query.Get("token") != canary+"-up" || query.Get("TOKEN") != "" || query.Get("a") != "1" || query.Get("b") != "2" {
+		test.Errorf("query = %q", received.URL.RawQuery)
 	}
-	user, pass, ok := got.BasicAuth()
-	if !ok || user != "x-access-token" || pass != canary+"-up" || len(got.Header.Values("Authorization")) != 1 {
-		t.Errorf("basic auth wrong")
+	user, password, present := received.BasicAuth()
+	if !present || user != "x-access-token" || password != canary+"-up" || len(received.Header.Values("Authorization")) != 1 {
+		test.Errorf("basic auth wrong")
 	}
-	if strings.Contains(h.logs.String(), "mine") {
-		t.Error("query value logged")
+	if strings.Contains(testHarness.logs.String(), "mine") {
+		test.Error("query value logged")
 	}
 }
 
-func TestWebSocketUpgrade(t *testing.T) {
-	gotProto := make(chan string, 1)
-	up, roots := tlsUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotProto <- r.Header.Get("Sec-Websocket-Protocol")
-		conn, brw, err := http.NewResponseController(w).Hijack()
-		if err != nil {
+func TestWebSocketUpgrade(test *testing.T) {
+	receivedProtocol := make(chan string, 1)
+	upstream, roots := tlsUpstream(test, http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
+		receivedProtocol <- request.Header.Get("Sec-Websocket-Protocol")
+		connection, bufferedConnection, hijackError := http.NewResponseController(responseWriter).Hijack()
+		if hijackError != nil {
 			return
 		}
-		defer func() { _ = conn.Close() }()
-		_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Protocol: v1\r\n\r\n")
-		line, _ := brw.ReadString('\n')
-		_, _ = io.WriteString(conn, "echo:"+line)
+		defer func() { _ = connection.Close() }()
+		_, _ = io.WriteString(connection, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Protocol: v1\r\n\r\n")
+		line, _ := bufferedConnection.ReadString('\n')
+		_, _ = io.WriteString(connection, "echo:"+line)
 	}), false)
-	yaml := strings.Replace(basicService(port(up), ""), "      - header: X-Api-Key\n        value: \"{secret}\"\n",
+	yaml := strings.Replace(basicService(upstreamPort(upstream), ""), "      - header: X-Api-Key\n        value: \"{secret}\"\n",
 		"      - ws_subprotocol: \"bearer.{secret}, v1\"\n", 1)
-	h := newHarness(t, yaml, harnessOpts{roots: roots})
+	testHarness := newHarness(test, yaml, harnessOptions{roots: roots})
 
-	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", strings.TrimPrefix(h.proxy.URL, "http://"))
-	if err != nil {
-		t.Fatal(err)
+	connection, dialError := (&net.Dialer{}).DialContext(test.Context(), "tcp", strings.TrimPrefix(testHarness.proxy.URL, "http://"))
+	if dialError != nil {
+		test.Fatal(dialError)
 	}
-	defer func() { _ = conn.Close() }()
-	path := "/wss/127.0.0.1/" + port(up) + "/v1/socket"
-	_, _ = fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: proxy\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: evil\r\nProxy-Authorization: Bearer %s\r\n\r\n", path, base64.StdEncoding.EncodeToString([]byte("0123456789abcdef")), h.tokens["a"])
-	br := bufio.NewReader(conn)
-	res, err := http.ReadResponse(br, nil)
-	if err != nil {
-		t.Fatal(err)
+	defer func() { _ = connection.Close() }()
+	path := "/wss/127.0.0.1/" + upstreamPort(upstream) + "/v1/socket"
+	_, _ = fmt.Fprintf(connection, "GET %s HTTP/1.1\r\nHost: proxy\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: evil\r\nProxy-Authorization: Bearer %s\r\n\r\n", path, base64.StdEncoding.EncodeToString([]byte("0123456789abcdef")), testHarness.tokens["a"])
+	connectionReader := bufio.NewReader(connection)
+	response, readError := http.ReadResponse(connectionReader, nil)
+	if readError != nil {
+		test.Fatal(readError)
 	}
-	defer func() { _ = res.Body.Close() }()
-	if res.StatusCode != http.StatusSwitchingProtocols {
-		t.Fatalf("status %d", res.StatusCode)
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusSwitchingProtocols {
+		test.Fatalf("status %d", response.StatusCode)
 	}
-	if p := <-gotProto; p != "bearer."+canary+"-up, v1" {
-		t.Errorf("subprotocol not injected")
+	if protocol := <-receivedProtocol; protocol != "bearer."+canary+"-up, v1" {
+		test.Errorf("subprotocol not injected")
 	}
-	_, _ = io.WriteString(conn, "hello\n")
-	line, _ := br.ReadString('\n')
+	_, _ = io.WriteString(connection, "hello\n")
+	line, _ := connectionReader.ReadString('\n')
 	if line != "echo:hello\n" {
-		t.Errorf("tunnel: %q", line)
+		test.Errorf("tunnel: %q", line)
 	}
 }
 
-func TestFailClosedLogging(t *testing.T) {
-	e := &echo{}
-	up, roots := tlsUpstream(t, e, false)
-	fw := &failingWriter{}
-	h := newHarness(t, basicService(port(up), ""), harnessOpts{roots: roots, logOut: fw})
-	fw.setFail(true)
+func TestFailClosedLogging(test *testing.T) {
+	echo := &echoHandler{}
+	upstream, roots := tlsUpstream(test, echo, false)
+	brokenLog := &failingWriter{}
+	testHarness := newHarness(test, basicService(upstreamPort(upstream), ""), harnessOptions{roots: roots, extraLogOutput: brokenLog})
+	brokenLog.setFail(true)
 	// A denial whose security line cannot be written answers 503 ...
-	res, _ := h.get(h.url(up, "/v2/x"), "a")
-	if res.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("status %d", res.StatusCode)
+	response, _ := testHarness.get(testHarness.proxyURL(upstream, "/v2/x"), "a")
+	if response.StatusCode != http.StatusServiceUnavailable {
+		test.Fatalf("status %d", response.StatusCode)
 	}
 	// ... and nothing is forwarded while the log is broken.
-	res, _ = h.get(h.url(up, "/v1/x"), "a")
-	if res.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("second request: status %d", res.StatusCode)
+	response, _ = testHarness.get(testHarness.proxyURL(upstream, "/v1/x"), "a")
+	if response.StatusCode != http.StatusServiceUnavailable {
+		test.Fatalf("second request: status %d", response.StatusCode)
 	}
-	if e.req() != nil {
-		t.Fatal("forwarded without a working log")
+	if echo.lastRequest() != nil {
+		test.Fatal("forwarded without a working log")
 	}
-	fw.setFail(false)
-	res, _ = h.get(h.url(up, "/v2/x"), "a") // a denial logs successfully again
-	if res.StatusCode != 403 {
-		t.Fatalf("recovery: %d", res.StatusCode)
+	brokenLog.setFail(false)
+	response, _ = testHarness.get(testHarness.proxyURL(upstream, "/v2/x"), "a") // a denial logs successfully again
+	if response.StatusCode != 403 {
+		test.Fatalf("recovery: %d", response.StatusCode)
 	}
-	if res, _ = h.get(h.url(up, "/v1/x"), "a"); res.StatusCode != 200 {
-		t.Fatalf("after recovery: %d", res.StatusCode)
+	if response, _ = testHarness.get(testHarness.proxyURL(upstream, "/v1/x"), "a"); response.StatusCode != 200 {
+		test.Fatalf("after recovery: %d", response.StatusCode)
 	}
 }
 
 type failingWriter struct {
-	mu   sync.Mutex
-	fail bool
+	mutex sync.Mutex
+	fail  bool
 }
 
-func (f *failingWriter) setFail(v bool) { f.mu.Lock(); f.fail = v; f.mu.Unlock() }
+func (writer *failingWriter) setFail(fail bool) {
+	writer.mutex.Lock()
+	writer.fail = fail
+	writer.mutex.Unlock()
+}
 
-func (f *failingWriter) Write(p []byte) (int, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.fail {
+func (writer *failingWriter) Write(data []byte) (int, error) {
+	writer.mutex.Lock()
+	defer writer.mutex.Unlock()
+	if writer.fail {
 		return 0, errors.New("disk full")
 	}
-	return len(p), nil
+	return len(data), nil
 }
 
-func TestEgressConnect(t *testing.T) {
-	up, roots := tlsUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, "through the tunnel")
+func TestEgressConnect(test *testing.T) {
+	upstream, roots := tlsUpstream(test, http.HandlerFunc(func(responseWriter http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(responseWriter, "through the tunnel")
 	}), false)
-	p := port(up)
+	port := upstreamPort(upstream)
 	yaml := fmt.Sprintf(`egress:
   default: deny
   allow: ["localhost:%s", "127.0.0.1:%s"]
@@ -465,85 +471,85 @@ services:
     inject: []
     methods: [GET]
     paths: [/]
-`, p, p)
+`, port, port)
 	// localhost resolves to a loopback address: only allowed with the
 	// test-only private range.
-	h := newHarness(t, yaml, harnessOpts{egressCIDR: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}})
-	proxyURL, _ := url.Parse(h.proxy.URL)
-	proxyURL.User = url.UserPassword("agent", h.tokens["a"])
+	testHarness := newHarness(test, yaml, harnessOptions{egressPrivateCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}})
+	proxyAddress, _ := url.Parse(testHarness.proxy.URL)
+	proxyAddress.User = url.UserPassword("agent", testHarness.tokens["a"])
 	client := &http.Client{Transport: &http.Transport{
-		Proxy:           http.ProxyURL(proxyURL),
+		Proxy:           http.ProxyURL(proxyAddress),
 		TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
 	}}
-	getReq, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://127.0.0.1:"+p+"/", nil)
-	res, err := client.Do(getReq)
-	if err != nil {
-		t.Fatal(err)
+	getRequest, _ := http.NewRequestWithContext(test.Context(), http.MethodGet, "https://127.0.0.1:"+port+"/", nil)
+	response, requestError := client.Do(getRequest)
+	if requestError != nil {
+		test.Fatal(requestError)
 	}
-	b, _ := io.ReadAll(res.Body)
-	_ = res.Body.Close()
+	body, _ := io.ReadAll(response.Body)
+	_ = response.Body.Close()
 	client.CloseIdleConnections()
-	if string(b) != "through the tunnel" {
-		t.Fatalf("body %q", b)
+	if string(body) != "through the tunnel" {
+		test.Fatalf("body %q", body)
 	}
 
-	connect := func(target string, token string) int {
-		conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", proxyURL.Host)
-		if err != nil {
-			t.Fatal(err)
+	connect := func(connectTarget string, token string) int {
+		connection, dialError := (&net.Dialer{}).DialContext(test.Context(), "tcp", proxyAddress.Host)
+		if dialError != nil {
+			test.Fatal(dialError)
 		}
-		defer func() { _ = conn.Close() }()
-		_, _ = fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: Bearer %s\r\n\r\n", target, target, token)
-		res, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: "CONNECT"})
-		if err != nil {
-			t.Fatal(err)
+		defer func() { _ = connection.Close() }()
+		_, _ = fmt.Fprintf(connection, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: Bearer %s\r\n\r\n", connectTarget, connectTarget, token)
+		connectResponse, readError := http.ReadResponse(bufio.NewReader(connection), &http.Request{Method: "CONNECT"})
+		if readError != nil {
+			test.Fatal(readError)
 		}
-		_ = res.Body.Close()
-		return res.StatusCode
+		_ = connectResponse.Body.Close()
+		return connectResponse.StatusCode
 	}
-	if s := connect("svc.example.com:443", h.tokens["a"]); s != 403 {
-		t.Errorf("service host: %d", s)
+	if status := connect("svc.example.com:443", testHarness.tokens["a"]); status != 403 {
+		test.Errorf("service host: %d", status)
 	}
-	if s := connect("not-allowed.example.com:443", h.tokens["a"]); s != 403 {
-		t.Errorf("not allowed: %d", s)
+	if status := connect("not-allowed.example.com:443", testHarness.tokens["a"]); status != 403 {
+		test.Errorf("not allowed: %d", status)
 	}
-	if s := connect("127.0.0.1:"+p, ""); s != 407 {
-		t.Errorf("no token: %d", s)
+	if status := connect("127.0.0.1:"+port, ""); status != 407 {
+		test.Errorf("no token: %d", status)
 	}
-	waitFor(t, func() bool { return strings.Contains(h.logs.String(), `"event":"access.tunneled"`) })
+	waitFor(test, func() bool { return strings.Contains(testHarness.logs.String(), `"event":"access.tunneled"`) })
 
 	// Without the test allowance, a private target is refused.
-	h2 := newHarness(t, yaml, harnessOpts{})
-	conn, _ := (&net.Dialer{}).DialContext(t.Context(), "tcp", strings.TrimPrefix(h2.proxy.URL, "http://"))
-	defer func() { _ = conn.Close() }()
-	_, _ = fmt.Fprintf(conn, "CONNECT 127.0.0.1:%s HTTP/1.1\r\nHost: x\r\nProxy-Authorization: Bearer %s\r\n\r\n", p, h2.tokens["a"])
-	res, err = http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: "CONNECT"})
-	if err == nil {
-		_ = res.Body.Close()
+	strictHarness := newHarness(test, yaml, harnessOptions{})
+	connection, _ := (&net.Dialer{}).DialContext(test.Context(), "tcp", strings.TrimPrefix(strictHarness.proxy.URL, "http://"))
+	defer func() { _ = connection.Close() }()
+	_, _ = fmt.Fprintf(connection, "CONNECT 127.0.0.1:%s HTTP/1.1\r\nHost: x\r\nProxy-Authorization: Bearer %s\r\n\r\n", port, strictHarness.tokens["a"])
+	response, readError := http.ReadResponse(bufio.NewReader(connection), &http.Request{Method: "CONNECT"})
+	if readError == nil {
+		_ = response.Body.Close()
 	}
-	if err != nil || res.StatusCode != 403 || !strings.Contains(h2.logs.String(), `"reason":"private_target"`) {
-		t.Fatalf("private target: %v %v %s", res, err, h2.logs.String())
+	if readError != nil || response.StatusCode != 403 || !strings.Contains(strictHarness.logs.String(), `"reason":"private_target"`) {
+		test.Fatalf("private target: %v %v %s", response, readError, strictHarness.logs.String())
 	}
 }
 
 // waitFor polls a condition that becomes true after a goroutine finishes
 // (the tunnel's access line is written when both directions close).
-func waitFor(t *testing.T, cond func() bool) {
-	t.Helper()
+func waitFor(test *testing.T, condition func() bool) {
+	test.Helper()
 	deadline := time.Now().Add(5 * time.Second)
-	for !cond() {
+	for !condition() {
 		if time.Now().After(deadline) {
-			t.Fatal("condition not reached")
+			test.Fatal("condition not reached")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 }
 
-func TestNotReady(t *testing.T) {
-	s := New(nil, nil, Options{})
-	rec := httptest.NewRecorder()
-	s.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/https/example.com/443/", nil))
-	if rec.Code != http.StatusServiceUnavailable || s.Ready() {
-		t.Fatalf("%d", rec.Code)
+func TestNotReady(test *testing.T) {
+	server := New(nil, nil, Options{})
+	responseRecorder := httptest.NewRecorder()
+	server.ServeHTTP(responseRecorder, httptest.NewRequestWithContext(test.Context(), http.MethodGet, "/https/example.com/443/", nil))
+	if responseRecorder.Code != http.StatusServiceUnavailable || server.Ready() {
+		test.Fatalf("%d", responseRecorder.Code)
 	}
 }

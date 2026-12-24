@@ -25,81 +25,83 @@ import (
 	"code.shadowhunt.de/open-source/secretkeeper/internal/target"
 )
 
-var errEncoding = errors.New("unsupported content encoding")
+var errorUnsupportedEncoding = errors.New("unsupported content encoding")
 
 // modifyResponse rewrites redirect headers into proxy form and masks
 // secret values in headers and text bodies.
-func (s *Server) modifyResponse(res *http.Response, st *state, rs *ruleState, rule *config.Rule, info *reqInfo) error {
-	for _, h := range []string{"Location", "Content-Location"} {
-		if v := res.Header.Get(h); v != "" {
-			res.Header.Set(h, s.rewriteURL(v, st, rs, rule, info))
+func (server *Server) modifyResponse(response *http.Response, state *configurationState, runtime *ruleRuntime, rule *config.Rule, info *requestInfo) error {
+	for _, headerName := range []string{"Location", "Content-Location"} {
+		if value := response.Header.Get(headerName); value != "" {
+			response.Header.Set(headerName, server.rewriteURL(value, state, runtime, rule, info))
 		}
 	}
-	if links := res.Header.Values("Link"); len(links) > 0 {
-		res.Header.Del("Link")
-		for _, l := range links {
-			res.Header.Add("Link", rewriteLinks(l, func(u string) string { return s.rewriteURL(u, st, rs, rule, info) }))
+	if links := response.Header.Values("Link"); len(links) > 0 {
+		response.Header.Del("Link")
+		for _, link := range links {
+			response.Header.Add("Link", rewriteLinks(link, func(linkURL string) string {
+				return server.rewriteURL(linkURL, state, runtime, rule, info)
+			}))
 		}
 	}
 
-	if rs.redact.Empty() {
+	if runtime.redaction.Empty() {
 		return nil
 	}
-	s.redactHeaders(res.Header, rs.redact, info)
+	server.redactHeaders(response.Header, runtime.redaction, info)
 
-	if res.StatusCode == http.StatusSwitchingProtocols || res.StatusCode == http.StatusNoContent ||
-		res.StatusCode == http.StatusNotModified || info.method == http.MethodHead || !textual(res.Header.Get("Content-Type")) {
+	if response.StatusCode == http.StatusSwitchingProtocols || response.StatusCode == http.StatusNoContent ||
+		response.StatusCode == http.StatusNotModified || info.method == http.MethodHead || !textual(response.Header.Get("Content-Type")) {
 		return nil
 	}
-	body := res.Body
-	switch strings.ToLower(strings.TrimSpace(res.Header.Get("Content-Encoding"))) {
+	body := response.Body
+	switch strings.ToLower(strings.TrimSpace(response.Header.Get("Content-Encoding"))) {
 	case "", "identity":
 	case "gzip", "x-gzip":
-		zr, err := gzip.NewReader(res.Body)
-		if err != nil {
-			return errEncoding
+		gzipReader, gzipError := gzip.NewReader(response.Body)
+		if gzipError != nil {
+			return errorUnsupportedEncoding
 		}
-		body = &gzipBody{Reader: zr, src: res.Body}
-		res.Header.Del("Content-Encoding")
+		body = &gzipBody{Reader: gzipReader, source: response.Body}
+		response.Header.Del("Content-Encoding")
 	default:
-		return errEncoding
+		return errorUnsupportedEncoding
 	}
-	res.Body = redact.NewReader(body, rs.redact, func(c redact.Counts) { s.reportRedacted(info, "body", c) })
-	res.Header.Del("Content-Length")
-	res.Header.Del("Content-Md5")
-	res.Header.Del("Digest")
-	res.ContentLength = -1
-	res.Trailer = nil // trailers would bypass the masking
+	response.Body = redact.NewReader(body, runtime.redaction, func(counts redact.Counts) { server.reportRedacted(info, "body", counts) })
+	response.Header.Del("Content-Length")
+	response.Header.Del("Content-Md5")
+	response.Header.Del("Digest")
+	response.ContentLength = -1
+	response.Trailer = nil // trailers would bypass the masking
 	return nil
 }
 
 type gzipBody struct {
 	*gzip.Reader
-	src io.Closer
+	source io.Closer
 }
 
-func (g *gzipBody) Close() error {
-	_ = g.Reader.Close()
-	return g.src.Close()
+func (body *gzipBody) Close() error {
+	_ = body.Reader.Close()
+	return body.source.Close()
 }
 
 // textual reports whether a content type is scanned. A missing or
 // unparsable type is scanned (safe default).
-func textual(ct string) bool {
-	if strings.TrimSpace(ct) == "" {
+func textual(contentType string) bool {
+	if strings.TrimSpace(contentType) == "" {
 		return true
 	}
-	mt, _, err := mime.ParseMediaType(ct)
-	if err != nil {
+	mediaType, _, parseError := mime.ParseMediaType(contentType)
+	if parseError != nil {
 		return true
 	}
 	switch {
-	case strings.HasPrefix(mt, "text/"):
+	case strings.HasPrefix(mediaType, "text/"):
 		return true
-	case mt == "application/json", mt == "application/xml", mt == "application/x-www-form-urlencoded",
-		mt == "application/javascript", mt == "application/x-ndjson", mt == "application/graphql-response+json":
+	case mediaType == "application/json", mediaType == "application/xml", mediaType == "application/x-www-form-urlencoded",
+		mediaType == "application/javascript", mediaType == "application/x-ndjson", mediaType == "application/graphql-response+json":
 		return true
-	case strings.HasPrefix(mt, "application/") && (strings.HasSuffix(mt, "+json") || strings.HasSuffix(mt, "+xml")):
+	case strings.HasPrefix(mediaType, "application/") && (strings.HasSuffix(mediaType, "+json") || strings.HasSuffix(mediaType, "+xml")):
 		return true
 	}
 	return false
@@ -107,170 +109,172 @@ func textual(ct string) bool {
 
 // redactHeaders drops headers whose name contains a secret and masks
 // values.
-func (s *Server) redactHeaders(h http.Header, set *redact.Set, info *reqInfo) {
+func (server *Server) redactHeaders(header http.Header, set *redact.Set, info *requestInfo) {
 	var names []string
-	for name := range h {
+	for name := range header {
 		names = append(names, name)
 	}
 	slices.Sort(names)
 	for _, name := range names {
-		if c := set.ContainsFold(name); c != nil {
-			h.Del(name)
-			s.reportRedacted(info, "header_name", c)
+		if counts := set.ContainsFold(name); counts != nil {
+			header.Del(name)
+			server.reportRedacted(info, "header_name", counts)
 			continue
 		}
-		vals := h[name]
-		for i, v := range vals {
-			if nv, c := set.ReplaceString(v); c != nil {
-				vals[i] = nv
-				s.reportRedacted(info, name, c)
+		values := header[name]
+		for index, value := range values {
+			if replaced, counts := set.ReplaceString(value); counts != nil {
+				values[index] = replaced
+				server.reportRedacted(info, name, counts)
 			}
 		}
 	}
 }
 
-func (s *Server) reportRedacted(info *reqInfo, where string, c redact.Counts) {
-	if c.Total() == 0 {
+func (server *Server) reportRedacted(info *requestInfo, location string, counts redact.Counts) {
+	if counts.Total() == 0 {
 		return
 	}
-	for _, name := range c.Names() {
-		s.metrics.Add("secretkeeper_redacted_total", float64(c[name]), "secret", name)
-		_ = s.log.Log(logging.Security, slog.LevelWarn, "security.secret_redacted", "secret value masked in response",
-			append(info.attrs(), slog.String("secret", name), slog.String("location", where), slog.Int("count", c[name]))...)
+	for _, name := range counts.Names() {
+		server.metrics.Add("secretkeeper_redacted_total", float64(counts[name]), "secret", name)
+		_ = server.logger.Log(logging.Security, slog.LevelWarn, "security.secret_redacted", "secret value masked in response",
+			append(info.attributes(), slog.String("secret", name), slog.String("location", location), slog.Int("count", counts[name]))...)
 	}
 }
 
 // rewriteURL turns an upstream URL into proxy form when one of the agent's
 // rules reaches its target, and removes injected query parameters.
-func (s *Server) rewriteURL(raw string, st *state, rs *ruleState, rule *config.Rule, info *reqInfo) string {
-	u, err := url.Parse(raw)
-	if err != nil {
+func (server *Server) rewriteURL(raw string, state *configurationState, runtime *ruleRuntime, rule *config.Rule, info *requestInfo) string {
+	parsed, parseError := url.Parse(raw)
+	if parseError != nil {
 		return raw
 	}
-	strip := func(u *url.URL) {
-		if len(rs.query) > 0 && u.RawQuery != "" {
-			u.RawQuery = removeQuery(u.RawQuery, rs.query)
+	strip := func(toStrip *url.URL) {
+		if len(runtime.injectedQuery) > 0 && toStrip.RawQuery != "" {
+			toStrip.RawQuery = removeQuery(toStrip.RawQuery, runtime.injectedQuery)
 		}
 	}
 	if !rule.RewriteResponses {
-		strip(u)
-		return u.String()
+		strip(parsed)
+		return parsed.String()
 	}
-	scheme, host, port := info.tg.Scheme, info.tg.Host, info.tg.Port
+	scheme, host, port := info.requestTarget.Scheme, info.requestTarget.Host, info.requestTarget.Port
 	switch {
-	case u.Scheme == "" && u.Host == "" && strings.HasPrefix(u.Path, "/"):
+	case parsed.Scheme == "" && parsed.Host == "" && strings.HasPrefix(parsed.Path, "/"):
 		// absolute path on the same target
-	case u.Host != "":
-		sc := u.Scheme
-		if sc == "" {
-			sc = info.tg.Scheme
+	case parsed.Host != "":
+		linkScheme := parsed.Scheme
+		if linkScheme == "" {
+			linkScheme = info.requestTarget.Scheme
 		}
-		switch sc {
+		switch linkScheme {
 		case "https", "http", "wss", "ws":
 		default:
-			strip(u)
-			return u.String()
+			strip(parsed)
+			return parsed.String()
 		}
-		h := u.Hostname()
-		if strings.Contains(h, ":") {
-			h = "[" + h + "]"
+		rawHost := parsed.Hostname()
+		if strings.Contains(rawHost, ":") {
+			rawHost = "[" + rawHost + "]"
 		}
-		nh, err := hostmatch.Normalize(h)
-		if err != nil || u.User != nil {
-			strip(u)
-			return u.String()
+		normalizedHost, normalizeError := hostmatch.Normalize(rawHost)
+		if normalizeError != nil || parsed.User != nil {
+			strip(parsed)
+			return parsed.String()
 		}
-		p := 443
-		if sc == "http" || sc == "ws" {
-			p = 80
+		linkPort := 443
+		if linkScheme == "http" || linkScheme == "ws" {
+			linkPort = 80
 		}
-		if u.Port() != "" {
-			if p, err = strconv.Atoi(u.Port()); err != nil {
-				strip(u)
-				return u.String()
+		if parsed.Port() != "" {
+			var portError error
+			if linkPort, portError = strconv.Atoi(parsed.Port()); portError != nil {
+				strip(parsed)
+				return parsed.String()
 			}
 		}
-		if !st.cfg.AgentReaches(info.agent, sc, nh, p) {
-			strip(u)
-			return u.String()
+		if !state.configuration.AgentReaches(info.agent, linkScheme, normalizedHost, linkPort) {
+			strip(parsed)
+			return parsed.String()
 		}
-		scheme, host, port = sc, nh, p
+		scheme, host, port = linkScheme, normalizedHost, linkPort
 	default:
-		strip(u) // relative path: resolves correctly against the proxy URL
-		return u.String()
+		strip(parsed) // relative path: resolves correctly against the proxy URL
+		return parsed.String()
 	}
-	strip(u)
-	out := target.Base(scheme, host, port) + u.EscapedPath()
-	if u.RawQuery != "" {
-		out += "?" + u.RawQuery
+	strip(parsed)
+	rewritten := target.Base(scheme, host, port) + parsed.EscapedPath()
+	if parsed.RawQuery != "" {
+		rewritten += "?" + parsed.RawQuery
 	}
-	if u.Fragment != "" {
-		out += "#" + u.EscapedFragment()
+	if parsed.Fragment != "" {
+		rewritten += "#" + parsed.EscapedFragment()
 	}
-	return out
+	return rewritten
 }
 
 // rewriteLinks rewrites every <url> in a Link header value.
-func rewriteLinks(v string, f func(string) string) string {
-	var sb strings.Builder
+func rewriteLinks(value string, rewrite func(string) string) string {
+	var builder strings.Builder
 	for {
-		i := strings.IndexByte(v, '<')
-		if i < 0 {
+		start := strings.IndexByte(value, '<')
+		if start < 0 {
 			break
 		}
-		j := strings.IndexByte(v[i:], '>')
-		if j < 0 {
+		length := strings.IndexByte(value[start:], '>')
+		if length < 0 {
 			break
 		}
-		sb.WriteString(v[:i+1])
-		sb.WriteString(f(v[i+1 : i+j]))
-		sb.WriteByte('>')
-		v = v[i+j+1:]
+		builder.WriteString(value[:start+1])
+		builder.WriteString(rewrite(value[start+1 : start+length]))
+		builder.WriteByte('>')
+		value = value[start+length+1:]
 	}
-	sb.WriteString(v)
-	return sb.String()
+	builder.WriteString(value)
+	return builder.String()
 }
 
-// upstreamError reduces an upstream error to a type and code; err.Error()
-// is never logged (it may contain URLs with injected secrets).
-func (s *Server) upstreamError(w http.ResponseWriter, info *reqInfo, err error) {
-	var ssrf *SSRFError
-	if errors.As(err, &ssrf) {
-		s.deny(w, info, http.StatusForbidden, "security.ssrf_blocked", "ssrf_blocked", "target resolves to an address that is not allowed")
+// upstreamError reduces an upstream error to a type and code; its Error()
+// text is never logged (it may contain URLs with injected secrets).
+func (server *Server) upstreamError(responseWriter http.ResponseWriter, info *requestInfo, failure error) {
+	var ssrfError *SSRFError
+	if errors.As(failure, &ssrfError) {
+		server.deny(responseWriter, info, http.StatusForbidden, "security.ssrf_blocked", "ssrf_blocked", "target resolves to an address that is not allowed")
 		return
 	}
 	status, event, reason := http.StatusBadGateway, "upstream.failed", "connect_failed"
-	var netErr net.Error
-	var certErr *tls.CertificateVerificationError
+	var networkError net.Error
+	var certificateVerificationError *tls.CertificateVerificationError
 	var alert tls.AlertError
-	var recErr tls.RecordHeaderError
-	var unknownCA x509.UnknownAuthorityError
-	var hostErr x509.HostnameError
-	var invalid x509.CertificateInvalidError
-	var dnsErr *net.DNSError
+	var recordHeaderError tls.RecordHeaderError
+	var unknownAuthorityError x509.UnknownAuthorityError
+	var hostnameError x509.HostnameError
+	var invalidCertificateError x509.CertificateInvalidError
+	var dnsError *net.DNSError
 	switch {
-	case errors.Is(err, context.Canceled):
+	case errors.Is(failure, context.Canceled):
 		status, event, reason = 499, "upstream.canceled", "client_canceled"
-	case errors.Is(err, errEncoding):
+	case errors.Is(failure, errorUnsupportedEncoding):
 		event, reason = "upstream.bad_response", "unsupported_encoding"
-	case errors.As(err, &certErr), errors.As(err, &unknownCA), errors.As(err, &hostErr), errors.As(err, &invalid):
+	case errors.As(failure, &certificateVerificationError), errors.As(failure, &unknownAuthorityError),
+		errors.As(failure, &hostnameError), errors.As(failure, &invalidCertificateError):
 		event, reason = "upstream.tls_failed", "certificate"
-	case errors.As(err, &alert):
+	case errors.As(failure, &alert):
 		event, reason = "upstream.tls_failed", "alert_"+strings.ReplaceAll(alert.Error(), " ", "_")
-	case errors.As(err, &recErr):
+	case errors.As(failure, &recordHeaderError):
 		event, reason = "upstream.tls_failed", "not_tls"
-	case errors.As(err, &dnsErr):
+	case errors.As(failure, &dnsError):
 		reason = "dns"
-		if dnsErr.IsNotFound {
+		if dnsError.IsNotFound {
 			reason = "dns_not_found"
 		}
-	case errors.As(err, &netErr) && netErr.Timeout():
+	case errors.As(failure, &networkError) && networkError.Timeout():
 		status, event, reason = http.StatusGatewayTimeout, "upstream.timeout", "timeout"
 	}
-	_ = s.log.Log(logging.Upstream, slog.LevelWarn, event, "upstream request failed", append(info.attrs(), slog.String("reason", reason))...)
+	_ = server.logger.Log(logging.Upstream, slog.LevelWarn, event, "upstream request failed", append(info.attributes(), slog.String("reason", reason))...)
 	if status == 499 {
-		info.rec.status = 499 // nothing is sent, the client is gone
+		info.responseRecorder.status = 499 // nothing is sent, the client is gone
 		return
 	}
-	writeError(w, status, reason, publicMessage(status))
+	writeErrorResponse(responseWriter, status, reason, publicMessage(status))
 }

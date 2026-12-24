@@ -20,89 +20,89 @@ import (
 
 // serveConnect handles egress: a CONNECT tunnel without secrets. The
 // proxy only sees host and port; TLS stays end to end.
-func (s *Server) serveConnect(w http.ResponseWriter, r *http.Request, st *state, info *reqInfo) {
-	h, ps, err := net.SplitHostPort(r.RequestURI)
-	port, perr := strconv.Atoi(ps)
-	if err != nil || perr != nil || port < 1 || port > 65535 || strconv.Itoa(port) != ps {
-		s.deny(w, info, http.StatusBadRequest, "security.egress_denied", "bad_port", "CONNECT target invalid")
+func (server *Server) serveConnect(responseWriter http.ResponseWriter, request *http.Request, state *configurationState, info *requestInfo) {
+	rawHost, portText, splitError := net.SplitHostPort(request.RequestURI)
+	port, portError := strconv.Atoi(portText)
+	if splitError != nil || portError != nil || port < 1 || port > 65535 || strconv.Itoa(port) != portText {
+		server.deny(responseWriter, info, http.StatusBadRequest, "security.egress_denied", "bad_port", "CONNECT target invalid")
 		return
 	}
-	if net.ParseIP(h) != nil && h != "" && h[0] != '[' && net.ParseIP(h).To4() == nil {
-		h = "[" + h + "]"
+	if net.ParseIP(rawHost) != nil && rawHost != "" && rawHost[0] != '[' && net.ParseIP(rawHost).To4() == nil {
+		rawHost = "[" + rawHost + "]"
 	}
-	host, err := hostmatch.Normalize(h)
-	if err != nil {
-		s.deny(w, info, http.StatusBadRequest, "security.egress_denied", "bad_host", "CONNECT target invalid")
+	host, normalizeError := hostmatch.Normalize(rawHost)
+	if normalizeError != nil {
+		server.deny(responseWriter, info, http.StatusBadRequest, "security.egress_denied", "bad_host", "CONNECT target invalid")
 		return
 	}
-	info.tg = target.Target{Scheme: "connect", Host: host, Port: port}
+	info.requestTarget = target.Target{Scheme: "connect", Host: host, Port: port}
 
 	switch {
-	case st.cfg.ServiceHost(host):
-		s.deny(w, info, http.StatusForbidden, "security.egress_denied", "service_host", "host has a service rule; use the proxy URL form")
+	case state.configuration.ServiceHost(host):
+		server.deny(responseWriter, info, http.StatusForbidden, "security.egress_denied", "service_host", "host has a service rule; use the proxy URL form")
 		return
-	case !st.cfg.EgressAllowed(host, port):
-		s.deny(w, info, http.StatusForbidden, "security.egress_denied", "not_allowed", "host not allowed for egress")
+	case !state.configuration.EgressAllowed(host, port):
+		server.deny(responseWriter, info, http.StatusForbidden, "security.egress_denied", "not_allowed", "host not allowed for egress")
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), dialTimeout)
-	up, err := st.egress.DialContext(ctx, "tcp", info.tg.Authority())
+	dialContext, cancel := context.WithTimeout(request.Context(), dialTimeout)
+	upstream, dialError := state.egress.DialContext(dialContext, "tcp", info.requestTarget.Authority())
 	cancel()
-	if err != nil {
-		var ssrf *SSRFError
-		if errors.As(err, &ssrf) {
-			s.deny(w, info, http.StatusForbidden, "security.egress_denied", "private_target", "host resolves to an address that is not allowed")
+	if dialError != nil {
+		var ssrfError *SSRFError
+		if errors.As(dialError, &ssrfError) {
+			server.deny(responseWriter, info, http.StatusForbidden, "security.egress_denied", "private_target", "host resolves to an address that is not allowed")
 			return
 		}
-		s.upstreamError(w, info, err)
+		server.upstreamError(responseWriter, info, dialError)
 		return
 	}
-	defer func() { _ = up.Close() }()
+	defer func() { _ = upstream.Close() }()
 
-	conn, brw, err := http.NewResponseController(w).Hijack()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "hijack_failed", "tunnel not possible")
+	connection, bufferedConnection, hijackError := http.NewResponseController(responseWriter).Hijack()
+	if hijackError != nil {
+		writeErrorResponse(responseWriter, http.StatusInternalServerError, "hijack_failed", "tunnel not possible")
 		return
 	}
-	defer func() { _ = conn.Close() }()
-	_ = conn.SetDeadline(time.Time{})
-	if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
+	defer func() { _ = connection.Close() }()
+	_ = connection.SetDeadline(time.Time{})
+	if _, writeError := io.WriteString(connection, "HTTP/1.1 200 Connection established\r\n\r\n"); writeError != nil {
 		return
 	}
-	s.metrics.Tunnels.Add(1)
-	defer s.metrics.Tunnels.Add(-1)
+	server.metrics.Tunnels.Add(1)
+	defer server.metrics.Tunnels.Add(-1)
 
-	var in, out int64
-	var wg sync.WaitGroup
-	wg.Add(2)
+	var bytesIn, bytesOut int64
+	var waitGroup sync.WaitGroup
+	waitGroup.Add(2)
 	go func() {
-		defer wg.Done()
-		var src io.Reader = conn
-		if n := brw.Reader.Buffered(); n > 0 {
-			src = io.MultiReader(io.LimitReader(brw.Reader, int64(n)), conn)
+		defer waitGroup.Done()
+		var source io.Reader = connection
+		if buffered := bufferedConnection.Reader.Buffered(); buffered > 0 {
+			source = io.MultiReader(io.LimitReader(bufferedConnection.Reader, int64(buffered)), connection)
 		}
-		in, _ = io.Copy(up, src)
-		closeWrite(up)
+		bytesIn, _ = io.Copy(upstream, source)
+		closeWrite(upstream)
 	}()
 	go func() {
-		defer wg.Done()
-		out, _ = io.Copy(conn, up)
-		closeWrite(conn)
+		defer waitGroup.Done()
+		bytesOut, _ = io.Copy(connection, upstream)
+		closeWrite(connection)
 	}()
-	wg.Wait()
+	waitGroup.Wait()
 
-	s.metrics.Increment("secretkeeper_tunnels_total", "agent", info.agent)
-	_ = s.log.Log(logging.Access, slog.LevelInfo, "access.tunneled", "tunnel closed", append(info.attrs(),
+	server.metrics.Increment("secretkeeper_tunnels_total", "agent", info.agent)
+	_ = server.logger.Log(logging.Access, slog.LevelInfo, "access.tunneled", "tunnel closed", append(info.attributes(),
 		slog.Int("status", http.StatusOK),
-		slog.Int64("bytes_in", in), slog.Int64("bytes_out", out),
+		slog.Int64("bytes_in", bytesIn), slog.Int64("bytes_out", bytesOut),
 		slog.Int64("duration_ms", time.Since(info.start).Milliseconds()))...)
 }
 
-func closeWrite(c net.Conn) {
-	if cw, ok := c.(interface{ CloseWrite() error }); ok {
-		_ = cw.CloseWrite()
+func closeWrite(connection net.Conn) {
+	if halfCloser, supported := connection.(interface{ CloseWrite() error }); supported {
+		_ = halfCloser.CloseWrite()
 		return
 	}
-	_ = c.Close()
+	_ = connection.Close()
 }

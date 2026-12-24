@@ -29,49 +29,48 @@ import (
 // canary is the prefix of every secret value in these tests. After all
 // tests, the collected log output must not contain it in any encoding.
 var canary = func() string {
-	var b [8]byte
-	_, _ = rand.Read(b[:])
-	return "CANARY" + hex.EncodeToString(b[:])
+	var randomBytes [8]byte
+	_, _ = rand.Read(randomBytes[:])
+	return "CANARY" + hex.EncodeToString(randomBytes[:])
 }()
 
 // allLogs collects the log output of every test in this package.
-var allLogs syncBuffer
+var allLogs synchronizedBuffer
 
-type syncBuffer struct {
-	mu sync.Mutex
-	b  bytes.Buffer
+type synchronizedBuffer struct {
+	mutex  sync.Mutex
+	buffer bytes.Buffer
 }
 
-func (s *syncBuffer) Write(p []byte) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.b.Write(p)
+func (synchronized *synchronizedBuffer) Write(data []byte) (int, error) {
+	synchronized.mutex.Lock()
+	defer synchronized.mutex.Unlock()
+	return synchronized.buffer.Write(data)
 }
 
-func (s *syncBuffer) String() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.b.String()
+func (synchronized *synchronizedBuffer) String() string {
+	synchronized.mutex.Lock()
+	defer synchronized.mutex.Unlock()
+	return synchronized.buffer.String()
 }
 
-// canaryForms returns the canary prefix in the encodings a leak could
-// take. Each secret is canary+"-"+name, so the raw prefix, its URL and
-// JSON forms all contain canary; base64 and hex of the full values are
-// added per secret by checkNoCanary.
-func leaks(s string, values []string) []string {
+// leaks returns the encodings in which a secret appears in text. Each
+// secret is canary+"-"+name, so the raw prefix, its URL and JSON forms
+// all contain canary; base64, hex and query forms are checked per value.
+func leaks(text string, values []string) []string {
 	var found []string
-	if strings.Contains(s, canary) {
+	if strings.Contains(text, canary) {
 		found = append(found, "raw")
 	}
-	for _, v := range values {
-		for name, enc := range map[string]string{
-			"base64":    base64.StdEncoding.EncodeToString([]byte(v)),
-			"base64raw": base64.RawStdEncoding.EncodeToString([]byte(v)),
-			"base64url": base64.RawURLEncoding.EncodeToString([]byte(v)),
-			"hex":       hex.EncodeToString([]byte(v)),
-			"query":     url.QueryEscape(v),
+	for _, value := range values {
+		for name, encoded := range map[string]string{
+			"base64":    base64.StdEncoding.EncodeToString([]byte(value)),
+			"base64raw": base64.RawStdEncoding.EncodeToString([]byte(value)),
+			"base64url": base64.RawURLEncoding.EncodeToString([]byte(value)),
+			"hex":       hex.EncodeToString([]byte(value)),
+			"query":     url.QueryEscape(value),
 		} {
-			if strings.Contains(s, enc) {
+			if strings.Contains(text, encoded) {
 				found = append(found, name)
 			}
 		}
@@ -80,88 +79,91 @@ func leaks(s string, values []string) []string {
 }
 
 var (
-	secretValuesMu sync.Mutex
-	secretValues   []string
+	secretValuesMutex sync.Mutex
+	secretValues      []string
 )
 
-func TestMain(m *testing.M) {
-	code := m.Run()
-	secretValuesMu.Lock()
-	vals := append([]string(nil), secretValues...)
-	secretValuesMu.Unlock()
-	if l := leaks(allLogs.String(), vals); len(l) > 0 {
-		fmt.Fprintf(os.Stderr, "CANARY LEAK in log output: %v\n", l)
-		code = 1
+func knownSecretValues() []string {
+	secretValuesMutex.Lock()
+	defer secretValuesMutex.Unlock()
+	return append([]string(nil), secretValues...)
+}
+
+func TestMain(testMain *testing.M) {
+	exitCode := testMain.Run()
+	if found := leaks(allLogs.String(), knownSecretValues()); len(found) > 0 {
+		fmt.Fprintf(os.Stderr, "CANARY LEAK in log output: %v\n", found)
+		exitCode = 1
 	}
 	if strings.Count(allLogs.String(), "\n") < 10 {
 		fmt.Fprintln(os.Stderr, "canary check saw almost no log output")
-		code = 1
+		exitCode = 1
 	}
-	os.Exit(code)
+	os.Exit(exitCode)
 }
 
 type harness struct {
-	t      *testing.T
-	srv    *Server
-	proxy  *httptest.Server
-	logs   *syncBuffer
-	tokens map[string]string // agent -> token
-	cfg    *config.Config
+	test          *testing.T
+	server        *Server
+	proxy         *httptest.Server
+	logs          *synchronizedBuffer
+	tokens        map[string]string // agent -> token
+	configuration *config.Config
 }
 
-type harnessOpts struct {
-	roots      *x509.CertPool
-	egressCIDR []netip.Prefix
-	logOut     io.Writer
+type harnessOptions struct {
+	roots              *x509.CertPool
+	egressPrivateCIDRs []netip.Prefix
+	extraLogOutput     io.Writer
 }
 
 // newHarness starts a proxy with the given services/egress YAML. Agents
-// "a" and "b" exist; "{{token_a}}" etc. are not needed in the YAML.
-func newHarness(t *testing.T, yaml string, o harnessOpts) *harness {
-	t.Helper()
-	h := &harness{t: t, logs: &syncBuffer{}, tokens: map[string]string{}}
+// "a" and "b" exist ("b" only from 192.0.2.1).
+func newHarness(test *testing.T, yaml string, options harnessOptions) *harness {
+	test.Helper()
+	testHarness := &harness{test: test, logs: &synchronizedBuffer{}, tokens: map[string]string{}}
 	var agents strings.Builder
 	agents.WriteString("version: 1\nagents:\n")
 	for _, name := range []string{"a", "b"} {
-		tok, hash, err := auth.NewToken()
-		if err != nil {
-			t.Fatal(err)
+		token, hash, tokenError := auth.NewToken()
+		if tokenError != nil {
+			test.Fatal(tokenError)
 		}
-		h.tokens[name] = tok
-		src := ""
+		testHarness.tokens[name] = token
+		sources := ""
 		if name == "b" {
-			src = ", sources: [192.0.2.1]"
+			sources = ", sources: [192.0.2.1]"
 		}
-		fmt.Fprintf(&agents, "  %s: {token_sha256: %q%s}\n", name, hash, src)
+		fmt.Fprintf(&agents, "  %s: {token_sha256: %q%s}\n", name, hash, sources)
 	}
-	opts := config.Options{LoadSecret: func(name, _ string) (*secret.Value, error) {
-		v := canary + "-" + name
-		secretValuesMu.Lock()
-		secretValues = append(secretValues, v)
-		secretValuesMu.Unlock()
-		return secret.New(name, []byte(v)), nil
+	configurationOptions := config.Options{LoadSecret: func(name, _ string) (*secret.Value, error) {
+		value := canary + "-" + name
+		secretValuesMutex.Lock()
+		secretValues = append(secretValues, value)
+		secretValuesMutex.Unlock()
+		return secret.New(name, []byte(value)), nil
 	}}
-	cfg, err := config.Parse([]byte(agents.String()+yaml), ".", opts)
-	if err != nil {
-		t.Fatalf("config: %v", err)
+	configuration, parseError := config.Parse([]byte(agents.String()+yaml), ".", configurationOptions)
+	if parseError != nil {
+		test.Fatalf("config: %v", parseError)
 	}
-	h.cfg = cfg
-	out := io.MultiWriter(h.logs, &allLogs)
-	if o.logOut != nil {
-		out = io.MultiWriter(out, o.logOut)
+	testHarness.configuration = configuration
+	output := io.MultiWriter(testHarness.logs, &allLogs)
+	if options.extraLogOutput != nil {
+		output = io.MultiWriter(output, options.extraLogOutput)
 	}
-	l := logging.New(out, logging.Options{})
-	h.srv = New(l, metrics.New(), Options{RootCAs: o.roots, EgressPrivateCIDRs: o.egressCIDR})
-	h.srv.Apply(cfg)
-	h.proxy = httptest.NewServer(h.srv)
-	t.Cleanup(h.proxy.Close)
-	return h
+	logger := logging.New(output, logging.Options{})
+	testHarness.server = New(logger, metrics.New(), Options{RootCAs: options.roots, EgressPrivateCIDRs: options.egressPrivateCIDRs})
+	testHarness.server.Apply(configuration)
+	testHarness.proxy = httptest.NewServer(testHarness.server)
+	test.Cleanup(testHarness.proxy.Close)
+	return testHarness
 }
 
-// url returns the proxy URL for an upstream test server URL and path.
-func (h *harness) url(upstream *httptest.Server, path string) string {
-	u, _ := url.Parse(upstream.URL)
-	return h.proxy.URL + "/https/" + u.Hostname() + "/" + u.Port() + path
+// proxyURL returns the proxy URL for an upstream test server and path.
+func (testHarness *harness) proxyURL(upstream *httptest.Server, path string) string {
+	parsed, _ := url.Parse(upstream.URL)
+	return testHarness.proxy.URL + "/https/" + parsed.Hostname() + "/" + parsed.Port() + path
 }
 
 // reply is a finished response (the body is read and closed).
@@ -170,54 +172,51 @@ type reply struct {
 	Header     http.Header
 }
 
-func (h *harness) do(req *http.Request, agent string) (*reply, string) {
-	h.t.Helper()
+func (testHarness *harness) send(request *http.Request, agent string) (*reply, string) {
+	testHarness.test.Helper()
 	if agent != "" {
-		req.Header.Set("Proxy-Authorization", "Bearer "+h.tokens[agent])
+		request.Header.Set("Proxy-Authorization", "Bearer "+testHarness.tokens[agent])
 	}
-	res, err := http.DefaultTransport.RoundTrip(req)
-	if err != nil {
-		h.t.Fatalf("request: %v", err)
+	response, roundTripError := http.DefaultTransport.RoundTrip(request)
+	if roundTripError != nil {
+		testHarness.test.Fatalf("request: %v", roundTripError)
 	}
-	defer func() { _ = res.Body.Close() }()
-	b, err := io.ReadAll(res.Body)
-	if err != nil {
-		h.t.Fatalf("read: %v", err)
+	defer func() { _ = response.Body.Close() }()
+	bodyBytes, readError := io.ReadAll(response.Body)
+	if readError != nil {
+		testHarness.test.Fatalf("read: %v", readError)
 	}
-	body := string(b)
-	secretValuesMu.Lock()
-	vals := append([]string(nil), secretValues...)
-	secretValuesMu.Unlock()
-	var hdr strings.Builder
-	_ = res.Header.Write(&hdr)
-	if l := leaks(body+hdr.String(), vals); len(l) > 0 {
-		h.t.Errorf("CANARY LEAK in response to agent: %v", l)
+	body := string(bodyBytes)
+	var headerText strings.Builder
+	_ = response.Header.Write(&headerText)
+	if found := leaks(body+headerText.String(), knownSecretValues()); len(found) > 0 {
+		testHarness.test.Errorf("CANARY LEAK in response to agent: %v", found)
 	}
-	return &reply{StatusCode: res.StatusCode, Header: res.Header}, body
+	return &reply{StatusCode: response.StatusCode, Header: response.Header}, body
 }
 
-func (h *harness) get(rawURL, agent string) (*reply, string) {
-	h.t.Helper()
-	req, err := http.NewRequestWithContext(h.t.Context(), http.MethodGet, rawURL, nil)
-	if err != nil {
-		h.t.Fatal(err)
+func (testHarness *harness) get(rawURL, agent string) (*reply, string) {
+	testHarness.test.Helper()
+	request, requestError := http.NewRequestWithContext(testHarness.test.Context(), http.MethodGet, rawURL, nil)
+	if requestError != nil {
+		testHarness.test.Fatal(requestError)
 	}
-	return h.do(req, agent)
+	return testHarness.send(request, agent)
 }
 
 // tlsUpstream starts an HTTPS test server and returns it with its roots.
-func tlsUpstream(t *testing.T, handler http.Handler, h2 bool) (*httptest.Server, *x509.CertPool) {
-	t.Helper()
-	s := httptest.NewUnstartedServer(handler)
-	s.EnableHTTP2 = h2
-	s.StartTLS()
-	t.Cleanup(s.Close)
+func tlsUpstream(test *testing.T, handler http.Handler, enableHTTP2 bool) (*httptest.Server, *x509.CertPool) {
+	test.Helper()
+	server := httptest.NewUnstartedServer(handler)
+	server.EnableHTTP2 = enableHTTP2
+	server.StartTLS()
+	test.Cleanup(server.Close)
 	pool := x509.NewCertPool()
-	pool.AddCert(s.Certificate())
-	return s, pool
+	pool.AddCert(server.Certificate())
+	return server, pool
 }
 
-func port(s *httptest.Server) string {
-	u, _ := url.Parse(s.URL)
-	return u.Port()
+func upstreamPort(server *httptest.Server) string {
+	parsed, _ := url.Parse(server.URL)
+	return parsed.Port()
 }

@@ -16,56 +16,56 @@ import (
 
 // TestGitSmartHTTP runs a real git client through the proxy against
 // git-http-backend: clone, push to an allowed ref, push to a denied ref.
-func TestGitSmartHTTP(t *testing.T) {
-	gitBin, err := exec.LookPath("git")
-	if err != nil {
-		t.Skip("git not installed")
+func TestGitSmartHTTP(test *testing.T) {
+	gitBinary, lookupError := exec.LookPath("git")
+	if lookupError != nil {
+		test.Skip("git not installed")
 	}
-	out, err := exec.CommandContext(t.Context(), gitBin, "--exec-path").Output()
-	if err != nil {
-		t.Skip("git --exec-path failed")
+	execPath, execPathError := exec.CommandContext(test.Context(), gitBinary, "--exec-path").Output()
+	if execPathError != nil {
+		test.Skip("git --exec-path failed")
 	}
-	backend := filepath.Join(strings.TrimSpace(string(out)), "git-http-backend")
-	if _, err := os.Stat(backend); err != nil {
-		t.Skip("git-http-backend not installed")
+	backend := filepath.Join(strings.TrimSpace(string(execPath)), "git-http-backend")
+	if _, statError := os.Stat(backend); statError != nil {
+		test.Skip("git-http-backend not installed")
 	}
 
-	root := t.TempDir()
-	home := t.TempDir()
-	env := []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
+	root := test.TempDir()
+	home := test.TempDir()
+	environment := []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com"}
-	git := func(dir string, args ...string) (string, error) {
-		cmd := exec.CommandContext(t.Context(), gitBin, args...)
-		cmd.Dir = dir
-		cmd.Env = env
-		b, err := cmd.CombinedOutput()
-		return string(b), err
+	git := func(directory string, arguments ...string) (string, error) {
+		command := exec.CommandContext(test.Context(), gitBinary, arguments...)
+		command.Dir = directory
+		command.Env = environment
+		output, commandError := command.CombinedOutput()
+		return string(output), commandError
 	}
-	must := func(dir string, args ...string) {
-		t.Helper()
-		if out, err := git(dir, args...); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
+	mustGit := func(directory string, arguments ...string) {
+		test.Helper()
+		if output, commandError := git(directory, arguments...); commandError != nil {
+			test.Fatalf("git %v: %v\n%s", arguments, commandError, output)
 		}
 	}
 	bare := filepath.Join(root, "org", "repo.git")
-	must(root, "init", "-q", "--bare", "-b", "main", bare)
-	must(bare, "config", "http.receivepack", "true")
-	seed := t.TempDir()
-	must(seed, "init", "-q", "-b", "main")
-	must(seed, "commit", "-q", "--allow-empty", "-m", "init")
-	must(seed, "push", "-q", bare, "main")
+	mustGit(root, "init", "-q", "--bare", "-b", "main", bare)
+	mustGit(bare, "config", "http.receivepack", "true")
+	seed := test.TempDir()
+	mustGit(seed, "init", "-q", "-b", "main")
+	mustGit(seed, "commit", "-q", "--allow-empty", "-m", "init")
+	mustGit(seed, "push", "-q", bare, "main")
 
-	var authMu sync.Mutex
-	var sawAuth []string
+	var authorizationMutex sync.Mutex
+	var receivedAuthorization []string
 	backendHandler := &cgi.Handler{Path: backend, Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1"}}
-	up, roots := tlsUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		authMu.Lock()
-		sawAuth = append(sawAuth, r.Header.Get("Authorization"))
-		authMu.Unlock()
-		backendHandler.ServeHTTP(w, r)
+	upstream, roots := tlsUpstream(test, http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
+		authorizationMutex.Lock()
+		receivedAuthorization = append(receivedAuthorization, request.Header.Get("Authorization"))
+		authorizationMutex.Unlock()
+		backendHandler.ServeHTTP(responseWriter, request)
 	}), false)
 
-	h := newHarness(t, fmt.Sprintf(`services:
+	testHarness := newHarness(test, fmt.Sprintf(`services:
   - name: forge
     agents: [a]
     target: https://127.0.0.1:%s
@@ -79,40 +79,40 @@ func TestGitSmartHTTP(t *testing.T) {
           repos: [org/*]
           fetch: true
           push_refs: [refs/heads/agent/*]
-`, port(up)), harnessOpts{roots: roots})
+`, upstreamPort(upstream)), harnessOptions{roots: roots})
 
-	remote := h.url(up, "/org/repo.git")
-	hdr := "http.extraHeader=Proxy-Authorization: Bearer " + h.tokens["a"]
-	work := filepath.Join(t.TempDir(), "clone")
-	must(root, "-c", hdr, "clone", "-q", remote, work)
-	must(work, "commit", "-q", "--allow-empty", "-m", "agent change")
-	must(work, "-c", hdr, "push", "-q", "origin", "HEAD:refs/heads/agent/feature")
+	remote := testHarness.proxyURL(upstream, "/org/repo.git")
+	headerOption := "http.extraHeader=Proxy-Authorization: Bearer " + testHarness.tokens["a"]
+	work := filepath.Join(test.TempDir(), "clone")
+	mustGit(root, "-c", headerOption, "clone", "-q", remote, work)
+	mustGit(work, "commit", "-q", "--allow-empty", "-m", "agent change")
+	mustGit(work, "-c", headerOption, "push", "-q", "origin", "HEAD:refs/heads/agent/feature")
 
-	if out, err := git(work, "-c", hdr, "push", "-q", "origin", "HEAD:refs/heads/main"); err == nil {
-		t.Fatalf("push to main succeeded:\n%s", out)
+	if output, pushError := git(work, "-c", headerOption, "push", "-q", "origin", "HEAD:refs/heads/main"); pushError == nil {
+		test.Fatalf("push to main succeeded:\n%s", output)
 	}
-	if !strings.Contains(h.logs.String(), `"event":"security.git_ref_denied"`) || !strings.Contains(h.logs.String(), `"ref":"refs/heads/main"`) {
-		t.Errorf("denied push not logged: %s", h.logs.String())
+	if !strings.Contains(testHarness.logs.String(), `"event":"security.git_ref_denied"`) || !strings.Contains(testHarness.logs.String(), `"ref":"refs/heads/main"`) {
+		test.Errorf("denied push not logged: %s", testHarness.logs.String())
 	}
 	mainRef, _ := git(bare, "rev-parse", "main")
 	agentRef, _ := git(bare, "rev-parse", "agent/feature")
 	if mainRef == agentRef {
-		t.Error("main was updated")
+		test.Error("main was updated")
 	}
 
 	// Another repository is not covered by the rule.
-	if out, err := git(root, "-c", hdr, "clone", "-q", h.url(up, "/other/repo.git"), filepath.Join(t.TempDir(), "x")); err == nil {
-		t.Fatalf("clone of other repo succeeded:\n%s", out)
+	if output, cloneError := git(root, "-c", headerOption, "clone", "-q", testHarness.proxyURL(upstream, "/other/repo.git"), filepath.Join(test.TempDir(), "x")); cloneError == nil {
+		test.Fatalf("clone of other repo succeeded:\n%s", output)
 	}
 
-	authMu.Lock()
-	defer authMu.Unlock()
-	if len(sawAuth) == 0 {
-		t.Fatal("no requests reached the backend")
+	authorizationMutex.Lock()
+	defer authorizationMutex.Unlock()
+	if len(receivedAuthorization) == 0 {
+		test.Fatal("no requests reached the backend")
 	}
-	for _, a := range sawAuth {
-		if !strings.HasPrefix(a, "Basic ") {
-			t.Fatalf("basic auth not injected: %q", a)
+	for _, authorization := range receivedAuthorization {
+		if !strings.HasPrefix(authorization, "Basic ") {
+			test.Fatalf("basic auth not injected: %q", authorization)
 		}
 	}
 }

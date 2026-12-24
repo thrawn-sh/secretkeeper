@@ -15,68 +15,68 @@ import (
 	"code.shadowhunt.de/open-source/secretkeeper/internal/redact"
 )
 
-func render(t config.Template) string {
-	var sb strings.Builder
-	for _, p := range t.Parts {
-		if p.Secret != nil {
-			sb.WriteString(p.Secret.Reveal())
+func render(template config.Template) string {
+	var builder strings.Builder
+	for _, part := range template.Parts {
+		if part.Secret != nil {
+			builder.WriteString(part.Secret.Reveal())
 		} else {
-			sb.WriteString(p.Literal)
+			builder.WriteString(part.Literal)
 		}
 	}
-	return sb.String()
+	return builder.String()
 }
 
 // inject applies the rule's injections to the outgoing request: every
 // existing occurrence is removed first, then the rule's value is set.
-func inject(out *http.Request, r *config.Rule) {
-	q := out.URL.RawQuery
-	for _, in := range r.Inject {
-		switch in.Kind {
+func inject(outgoing *http.Request, rule *config.Rule) {
+	query := outgoing.URL.RawQuery
+	for _, injection := range rule.Inject {
+		switch injection.Kind {
 		case config.InjectHeader, config.InjectWSSubprotocol:
-			out.Header.Del(in.Name)
-			out.Header.Set(in.Name, render(in.Value))
+			outgoing.Header.Del(injection.Name)
+			outgoing.Header.Set(injection.Name, render(injection.Value))
 		case config.InjectBasic:
-			out.Header.Del("Authorization")
-			cred := render(in.User) + ":" + render(in.Value)
-			out.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(cred)))
+			outgoing.Header.Del("Authorization")
+			credentials := render(injection.User) + ":" + render(injection.Value)
+			outgoing.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(credentials)))
 		case config.InjectQuery:
-			q = setQuery(q, in.Name, render(in.Value))
+			query = setQuery(query, injection.Name, render(injection.Value))
 		}
 	}
-	out.URL.RawQuery = q
+	outgoing.URL.RawQuery = query
 }
 
 // setQuery removes every parameter named name (case-insensitive, after
 // decoding) and appends name=value.
-func setQuery(raw, name, value string) string {
-	parts := removeQuery(raw, []string{name})
-	if parts != "" {
-		parts += "&"
+func setQuery(rawQuery, name, value string) string {
+	remaining := removeQuery(rawQuery, []string{name})
+	if remaining != "" {
+		remaining += "&"
 	}
-	return parts + url.QueryEscape(name) + "=" + url.QueryEscape(value)
+	return remaining + url.QueryEscape(name) + "=" + url.QueryEscape(value)
 }
 
 // removeQuery drops parameters by name (case-insensitive) from a raw query.
-func removeQuery(raw string, names []string) string {
-	if raw == "" || len(names) == 0 {
-		return raw
+func removeQuery(rawQuery string, names []string) string {
+	if rawQuery == "" || len(names) == 0 {
+		return rawQuery
 	}
 	var keep []string
-	for _, kv := range strings.Split(raw, "&") {
-		k, _, _ := strings.Cut(kv, "=")
-		if dk, err := url.QueryUnescape(k); err == nil {
-			k = dk
+	for _, keyValue := range strings.Split(rawQuery, "&") {
+		key, _, _ := strings.Cut(keyValue, "=")
+		if decodedKey, decodeError := url.QueryUnescape(key); decodeError == nil {
+			key = decodedKey
 		}
 		drop := false
-		for _, n := range names {
-			if strings.EqualFold(k, n) {
+		for _, name := range names {
+			if strings.EqualFold(key, name) {
 				drop = true
 				break
 			}
 		}
 		if !drop {
-			keep = append(keep, kv)
+			keep = append(keep, keyValue)
 		}
 	}
 	return strings.Join(keep, "&")
@@ -84,24 +84,24 @@ func removeQuery(raw string, names []string) string {
 
 // redactSet builds the response redaction set of a rule: its secrets and
 // the "user:password" of basic auth injections.
-func redactSet(r *config.Rule) *redact.Set {
+func redactSet(rule *config.Rule) *redact.Set {
 	var extras []redact.Extra
-	for _, in := range r.Inject {
-		if in.Kind == config.InjectBasic && len(in.Value.Secrets()) > 0 {
-			name := in.Value.Secrets()[0].Name()
-			extras = append(extras, redact.Extra{Name: name, Value: render(in.User) + ":" + render(in.Value)})
+	for _, injection := range rule.Inject {
+		if injection.Kind == config.InjectBasic && len(injection.Value.Secrets()) > 0 {
+			name := injection.Value.Secrets()[0].Name()
+			extras = append(extras, redact.Extra{Name: name, Value: render(injection.User) + ":" + render(injection.Value)})
 		}
 	}
-	return redact.NewSetWith(r.Secrets, extras)
+	return redact.NewSetWith(rule.Secrets, extras)
 }
 
 // injectedQuery lists the query parameters the rule sets.
-func injectedQuery(r *config.Rule) []string {
-	var out []string
-	for _, in := range r.Inject {
-		if in.Kind == config.InjectQuery {
-			out = append(out, in.Name)
+func injectedQuery(rule *config.Rule) []string {
+	var names []string
+	for _, injection := range rule.Inject {
+		if injection.Kind == config.InjectQuery {
+			names = append(names, injection.Name)
 		}
 	}
-	return out
+	return names
 }

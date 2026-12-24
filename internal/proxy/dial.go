@@ -41,53 +41,53 @@ var blockedPrefixes = []netip.Prefix{
 
 // Blocked reports whether an address is private or special without an
 // explicit allowance.
-func Blocked(ip netip.Addr) bool {
-	ip = ip.Unmap()
-	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() {
+func Blocked(address netip.Addr) bool {
+	address = address.Unmap()
+	if !address.IsGlobalUnicast() || address.IsPrivate() || address.IsLoopback() {
 		return true
 	}
-	for _, p := range blockedPrefixes {
-		if p.Contains(ip) {
+	for _, prefix := range blockedPrefixes {
+		if prefix.Contains(address) {
 			return true
 		}
 	}
 	return false
 }
 
-// ownAddrs returns the addresses of the local interfaces.
-func ownAddrs() []netip.Addr {
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
+// ownAddresses returns the addresses of the local interfaces.
+func ownAddresses() []netip.Addr {
+	interfaceAddresses, interfaceError := net.InterfaceAddrs()
+	if interfaceError != nil {
 		return nil
 	}
-	var out []netip.Addr
-	for _, a := range addrs {
-		if p, err := netip.ParsePrefix(a.String()); err == nil {
-			out = append(out, p.Addr().Unmap())
+	var addresses []netip.Addr
+	for _, interfaceAddress := range interfaceAddresses {
+		if prefix, parseError := netip.ParsePrefix(interfaceAddress.String()); parseError == nil {
+			addresses = append(addresses, prefix.Addr().Unmap())
 		}
 	}
-	return out
+	return addresses
 }
 
 // control checks every address the dialer connects to, after DNS
 // resolution, so DNS rebinding cannot bypass the check.
-func control(allowed []netip.Prefix, own []netip.Addr) func(string, string, syscall.RawConn) error {
+func control(allowed []netip.Prefix, localAddresses []netip.Addr) func(string, string, syscall.RawConn) error {
 	return func(_, address string, _ syscall.RawConn) error {
-		ap, err := netip.ParseAddrPort(address)
-		if err != nil {
+		addressAndPort, parseError := netip.ParseAddrPort(address)
+		if parseError != nil {
 			return &SSRFError{}
 		}
-		ip := ap.Addr().Unmap()
-		for _, p := range allowed {
-			if p.Contains(ip) {
+		resolved := addressAndPort.Addr().Unmap()
+		for _, prefix := range allowed {
+			if prefix.Contains(resolved) {
 				return nil
 			}
 		}
-		if Blocked(ip) {
+		if Blocked(resolved) {
 			return &SSRFError{}
 		}
-		for _, o := range own {
-			if o == ip {
+		for _, ownAddress := range localAddresses {
+			if ownAddress == resolved {
 				return &SSRFError{}
 			}
 		}
@@ -100,28 +100,28 @@ const (
 	dialTimeout           = 10 * time.Second
 	tlsTimeout            = 10 * time.Second
 	responseHeaderTimeout = 15 * time.Minute // LLM requests without streaming are slow
-	idleConnTimeout       = 90 * time.Second
+	idleConnectionTimeout = 90 * time.Second
 )
 
-func newDialer(allowed []netip.Prefix, own []netip.Addr) *net.Dialer {
-	return &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second, Control: control(allowed, own)}
+func newDialer(allowed []netip.Prefix, localAddresses []netip.Addr) *net.Dialer {
+	return &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second, Control: control(allowed, localAddresses)}
 }
 
 // newTransport returns the pooled transport of one rule. Pools are never
 // shared between rules, so TLS settings and address allowances never mix.
-func newTransport(r *config.Rule, own []netip.Addr, roots *x509.CertPool) *http.Transport {
-	if r.RootCAs != nil {
-		roots = r.RootCAs
+func newTransport(rule *config.Rule, localAddresses []netip.Addr, roots *x509.CertPool) *http.Transport {
+	if rule.RootCAs != nil {
+		roots = rule.RootCAs
 	}
 	return &http.Transport{
 		Proxy:                 nil, // never an environment proxy
-		DialContext:           newDialer(r.PrivateCIDRs, own).DialContext,
+		DialContext:           newDialer(rule.PrivateCIDRs, localAddresses).DialContext,
 		ForceAttemptHTTP2:     true,
 		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
 		TLSHandshakeTimeout:   tlsTimeout,
 		ResponseHeaderTimeout: responseHeaderTimeout,
 		ExpectContinueTimeout: time.Second,
-		IdleConnTimeout:       idleConnTimeout,
+		IdleConnTimeout:       idleConnectionTimeout,
 		MaxIdleConnsPerHost:   32,
 		DisableCompression:    true,
 	}

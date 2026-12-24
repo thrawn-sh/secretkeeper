@@ -20,52 +20,52 @@ import (
 // directly and through the proxy (both with keep-alive):
 //
 //	go test -run x -bench Overhead ./internal/proxy/
-func BenchmarkOverhead(b *testing.B) {
-	up := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"ok":true,"text":"a small JSON response of typical size for an API"}`)
+func BenchmarkOverhead(benchmark *testing.B) {
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(responseWriter http.ResponseWriter, _ *http.Request) {
+		responseWriter.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(responseWriter, `{"ok":true,"text":"a small JSON response of typical size for an API"}`)
 	}))
-	up.EnableHTTP2 = true
-	up.StartTLS()
-	defer up.Close()
-	roots := up.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+	upstream.EnableHTTP2 = true
+	upstream.StartTLS()
+	defer upstream.Close()
+	roots := upstream.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
 
-	tok, hash, _ := auth.NewToken()
-	yaml := "version: 1\nagents:\n  a: {token_sha256: \"" + hash + "\"}\n" + basicService(port(up), "")
-	cfg, err := config.Parse([]byte(yaml), ".", config.Options{LoadSecret: func(name, _ string) (*secret.Value, error) {
+	token, hash, _ := auth.NewToken()
+	yaml := "version: 1\nagents:\n  a: {token_sha256: \"" + hash + "\"}\n" + basicService(upstreamPort(upstream), "")
+	configuration, parseError := config.Parse([]byte(yaml), ".", config.Options{LoadSecret: func(name, _ string) (*secret.Value, error) {
 		return secret.New(name, []byte("benchmark-secret-value")), nil
 	}})
-	if err != nil {
-		b.Fatal(err)
+	if parseError != nil {
+		benchmark.Fatal(parseError)
 	}
-	srv := New(logging.New(io.Discard, logging.Options{}), metrics.New(), Options{RootCAs: roots})
-	srv.Apply(cfg)
-	px := httptest.NewServer(srv)
-	defer px.Close()
+	server := New(logging.New(io.Discard, logging.Options{}), metrics.New(), Options{RootCAs: roots})
+	server.Apply(configuration)
+	proxyServer := httptest.NewServer(server)
+	defer proxyServer.Close()
 
-	run := func(b *testing.B, client *http.Client, url string, hdr bool) {
-		for b.Loop() {
-			req, _ := http.NewRequestWithContext(b.Context(), http.MethodGet, url, nil)
-			if hdr {
-				req.Header.Set("Proxy-Authorization", "Bearer "+tok)
+	run := func(benchmark *testing.B, client *http.Client, targetURL string, withToken bool) {
+		for benchmark.Loop() {
+			request, _ := http.NewRequestWithContext(benchmark.Context(), http.MethodGet, targetURL, nil)
+			if withToken {
+				request.Header.Set("Proxy-Authorization", "Bearer "+token)
 			}
-			res, err := client.Do(req)
-			if err != nil {
-				b.Fatal(err)
+			response, requestError := client.Do(request)
+			if requestError != nil {
+				benchmark.Fatal(requestError)
 			}
-			_, _ = io.Copy(io.Discard, res.Body)
-			_ = res.Body.Close()
-			if res.StatusCode != 200 {
-				b.Fatalf("status %d", res.StatusCode)
+			_, _ = io.Copy(io.Discard, response.Body)
+			_ = response.Body.Close()
+			if response.StatusCode != 200 {
+				benchmark.Fatalf("status %d", response.StatusCode)
 			}
 		}
 	}
-	b.Run("direct", func(b *testing.B) {
-		c := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, ForceAttemptHTTP2: true}}
-		run(b, c, up.URL+"/v1/x", false)
+	benchmark.Run("direct", func(benchmark *testing.B) {
+		client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, ForceAttemptHTTP2: true}}
+		run(benchmark, client, upstream.URL+"/v1/x", false)
 	})
-	b.Run("proxy", func(b *testing.B) {
-		c := &http.Client{Transport: &http.Transport{}}
-		run(b, c, px.URL+"/https/127.0.0.1/"+port(up)+"/v1/x", true)
+	benchmark.Run("proxy", func(benchmark *testing.B) {
+		client := &http.Client{Transport: &http.Transport{}}
+		run(benchmark, client, proxyServer.URL+"/https/127.0.0.1/"+upstreamPort(upstream)+"/v1/x", true)
 	})
 }
