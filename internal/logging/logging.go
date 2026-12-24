@@ -40,8 +40,8 @@ const (
 var Classes = []Class{Access, Security, Upstream, Config, Admin, Lifecycle}
 
 // DefaultLevel returns the default level of a class.
-func DefaultLevel(c Class) slog.Level {
-	switch c {
+func DefaultLevel(class Class) slog.Level {
+	switch class {
 	case Security, Upstream:
 		return slog.LevelWarn
 	default:
@@ -51,11 +51,11 @@ func DefaultLevel(c Class) slog.Level {
 
 // Audit reports whether a class is part of the audit trail; audit classes
 // cannot be set above their default level.
-func Audit(c Class) bool { return c == Access || c == Security || c == Admin }
+func Audit(class Class) bool { return class == Access || class == Security || class == Admin }
 
 // ParseLevel parses error, warn, info or debug.
-func ParseLevel(s string) (slog.Level, error) {
-	switch strings.ToLower(s) {
+func ParseLevel(text string) (slog.Level, error) {
+	switch strings.ToLower(text) {
 	case "error":
 		return slog.LevelError, nil
 	case "warn":
@@ -65,7 +65,7 @@ func ParseLevel(s string) (slog.Level, error) {
 	case "debug":
 		return slog.LevelDebug, nil
 	}
-	return 0, fmt.Errorf("unknown log level %q (error, warn, info, debug)", s)
+	return 0, fmt.Errorf("unknown log level %q (error, warn, info, debug)", text)
 }
 
 // Options configures a Logger.
@@ -81,129 +81,131 @@ type Options struct {
 
 // LevelsFromEnvironment reads LOG_LEVEL and LOG_LEVEL_<CLASS>. fileLevel is the
 // level from the configuration file, used when LOG_LEVEL is unset.
-func LevelsFromEnvironment(getenv func(string) string, fileLevel string) (*slog.Level, map[Class]slog.Level, error) {
+func LevelsFromEnvironment(lookupEnvironment func(string) string, fileLevel string) (*slog.Level, map[Class]slog.Level, error) {
 	var global *slog.Level
-	s := getenv("LOG_LEVEL")
-	if s == "" {
-		s = fileLevel
+	globalText := lookupEnvironment("LOG_LEVEL")
+	if globalText == "" {
+		globalText = fileLevel
 	}
-	if s != "" {
-		l, err := ParseLevel(s)
-		if err != nil {
-			return nil, nil, fmt.Errorf("LOG_LEVEL: %w", err)
+	if globalText != "" {
+		level, parseError := ParseLevel(globalText)
+		if parseError != nil {
+			return nil, nil, fmt.Errorf("LOG_LEVEL: %w", parseError)
 		}
-		global = &l
+		global = &level
 	}
 	classes := map[Class]slog.Level{}
-	for _, c := range Classes {
-		v := getenv("LOG_LEVEL_" + strings.ToUpper(string(c)))
-		if v == "" {
+	for _, class := range Classes {
+		classText := lookupEnvironment("LOG_LEVEL_" + strings.ToUpper(string(class)))
+		if classText == "" {
 			continue
 		}
-		l, err := ParseLevel(v)
-		if err != nil {
-			return nil, nil, fmt.Errorf("LOG_LEVEL_%s: %w", strings.ToUpper(string(c)), err)
+		level, parseError := ParseLevel(classText)
+		if parseError != nil {
+			return nil, nil, fmt.Errorf("LOG_LEVEL_%s: %w", strings.ToUpper(string(class)), parseError)
 		}
-		classes[c] = l
+		classes[class] = level
 	}
 	return global, classes, nil
 }
 
 // Logger writes log lines. It is safe for concurrent use.
 type Logger struct {
-	mu      sync.Mutex
-	out     io.Writer
-	buf     bytes.Buffer
-	handler slog.Handler
-	levels  map[Class]slog.Level // fixed after New, lookup only
-	now     func() time.Time
-	set     atomic.Pointer[redact.Set]
-	failed  atomic.Bool
-	supp    suppressor
+	mutex      sync.Mutex
+	output     io.Writer
+	lineBuffer bytes.Buffer
+	handler    slog.Handler
+	levels     map[Class]slog.Level // fixed after New, lookup only
+	now        func() time.Time
+	secrets    atomic.Pointer[redact.Set]
+	failed     atomic.Bool
+	suppressor suppressor
 }
 
-// New returns a Logger writing to out.
-func New(out io.Writer, opts Options) *Logger {
-	l := &Logger{out: out, levels: map[Class]slog.Level{}, now: opts.Now}
-	if l.now == nil {
-		l.now = time.Now
+// New returns a Logger writing to output.
+func New(output io.Writer, options Options) *Logger {
+	logger := &Logger{output: output, levels: map[Class]slog.Level{}, now: options.Now}
+	if logger.now == nil {
+		logger.now = time.Now
 	}
-	for _, c := range Classes {
-		lvl := DefaultLevel(c)
-		if opts.Level != nil {
-			lvl = *opts.Level
+	for _, class := range Classes {
+		level := DefaultLevel(class)
+		if options.Level != nil {
+			level = *options.Level
 		}
-		if cl, ok := opts.ClassLevels[c]; ok {
-			lvl = cl
+		if classLevel, found := options.ClassLevels[class]; found {
+			level = classLevel
 		}
-		if Audit(c) && lvl > DefaultLevel(c) {
-			lvl = DefaultLevel(c)
+		if Audit(class) && level > DefaultLevel(class) {
+			level = DefaultLevel(class)
 		}
-		l.levels[c] = lvl
+		logger.levels[class] = level
 	}
-	ho := &slog.HandlerOptions{Level: slog.LevelDebug, ReplaceAttr: replaceAttr}
-	if opts.Text {
-		l.handler = slog.NewTextHandler(&l.buf, ho)
+	handlerOptions := &slog.HandlerOptions{Level: slog.LevelDebug, ReplaceAttr: replaceAttribute}
+	if options.Text {
+		logger.handler = slog.NewTextHandler(&logger.lineBuffer, handlerOptions)
 	} else {
-		l.handler = slog.NewJSONHandler(&l.buf, ho)
+		logger.handler = slog.NewJSONHandler(&logger.lineBuffer, handlerOptions)
 	}
-	l.supp.counts = map[string]*suppEntry{}
-	return l
+	logger.suppressor.counts = map[string]*suppressorEntry{}
+	return logger
 }
 
-func replaceAttr(groups []string, a slog.Attr) slog.Attr {
-	if len(groups) == 0 && a.Key == slog.TimeKey {
-		return slog.String(slog.TimeKey, a.Value.Time().UTC().Format(time.RFC3339Nano))
+func replaceAttribute(groups []string, attribute slog.Attr) slog.Attr {
+	if len(groups) == 0 && attribute.Key == slog.TimeKey {
+		return slog.String(slog.TimeKey, attribute.Value.Time().UTC().Format(time.RFC3339Nano))
 	}
-	if len(groups) == 0 && a.Key == slog.LevelKey {
-		return slog.String(slog.LevelKey, strings.ToLower(a.Value.String()))
+	if len(groups) == 0 && attribute.Key == slog.LevelKey {
+		return slog.String(slog.LevelKey, strings.ToLower(attribute.Value.String()))
 	}
-	return a
+	return attribute
 }
 
 // SetSecrets replaces the patterns of the final redaction pass.
-func (l *Logger) SetSecrets(s *redact.Set) { l.set.Store(s) }
+func (logger *Logger) SetSecrets(secrets *redact.Set) { logger.secrets.Store(secrets) }
 
 // Enabled reports whether a line of this class and level is written.
-func (l *Logger) Enabled(c Class, level slog.Level) bool { return level >= l.levels[c] }
+func (logger *Logger) Enabled(class Class, level slog.Level) bool {
+	return level >= logger.levels[class]
+}
 
 // Healthy reports whether the last write succeeded. The proxy refuses to
 // forward while it is false (fail-closed).
-func (l *Logger) Healthy() bool { return !l.failed.Load() }
+func (logger *Logger) Healthy() bool { return !logger.failed.Load() }
 
 // ErrorWrite is returned when a line could not be written.
 var ErrorWrite = errors.New("log write failed")
 
 // Log writes one line if the class and level are enabled.
-func (l *Logger) Log(c Class, level slog.Level, event, msg string, attrs ...slog.Attr) error {
-	if !l.Enabled(c, level) {
+func (logger *Logger) Log(class Class, level slog.Level, event, message string, attributes ...slog.Attr) error {
+	if !logger.Enabled(class, level) {
 		return nil
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.write(c, level, event, msg, attrs)
+	logger.mutex.Lock()
+	defer logger.mutex.Unlock()
+	return logger.write(class, level, event, message, attributes)
 }
 
-// write formats, redacts and writes a line; l.mu must be held.
-func (l *Logger) write(c Class, level slog.Level, event, msg string, attrs []slog.Attr) error {
-	l.buf.Reset()
-	rec := slog.NewRecord(l.now(), level, msg, 0)
-	rec.AddAttrs(slog.String("class", string(c)), slog.String("event", event))
-	rec.AddAttrs(attrs...)
-	if err := l.handler.Handle(context.Background(), rec); err != nil {
-		l.failed.Store(true)
+// write formats, redacts and writes a line; logger.mutex must be held.
+func (logger *Logger) write(class Class, level slog.Level, event, message string, attributes []slog.Attr) error {
+	logger.lineBuffer.Reset()
+	record := slog.NewRecord(logger.now(), level, message, 0)
+	record.AddAttrs(slog.String("class", string(class)), slog.String("event", event))
+	record.AddAttrs(attributes...)
+	if handleError := logger.handler.Handle(context.Background(), record); handleError != nil {
+		logger.failed.Store(true)
 		return ErrorWrite
 	}
-	line := l.buf.Bytes()
-	line, hits := l.redactLine(line)
-	_, err := l.out.Write(line)
-	l.failed.Store(err != nil)
-	if err != nil {
+	line := logger.lineBuffer.Bytes()
+	line, hits := logger.redactLine(line)
+	_, writeError := logger.output.Write(line)
+	logger.failed.Store(writeError != nil)
+	if writeError != nil {
 		return ErrorWrite
 	}
 	if hits > 0 && event != "security.log_redacted" {
 		// A hit is a bug in the code that built the line.
-		return l.write(Security, slog.LevelError, "security.log_redacted",
+		return logger.write(Security, slog.LevelError, "security.log_redacted",
 			"a secret value was removed from a log line", []slog.Attr{
 				slog.String("affected_event", event), slog.Int("count", hits),
 			})
@@ -211,55 +213,56 @@ func (l *Logger) write(c Class, level slog.Level, event, msg string, attrs []slo
 	return nil
 }
 
-func (l *Logger) redactLine(line []byte) ([]byte, int) {
+func (logger *Logger) redactLine(line []byte) ([]byte, int) {
 	hits := 0
-	if s := l.set.Load(); !s.Empty() {
-		var c redact.Counts
-		line, c = s.Replace(line)
-		hits += c.Total()
+	if secrets := logger.secrets.Load(); !secrets.Empty() {
+		var counts redact.Counts
+		line, counts = secrets.Replace(line)
+		hits += counts.Total()
 	}
-	line, n := maskTokens(line)
-	return line, hits + n
+	line, tokenHits := maskTokens(line)
+	return line, hits + tokenHits
 }
 
 // maskTokens replaces anything that looks like an agent token.
-func maskTokens(b []byte) ([]byte, int) {
-	if !bytes.Contains(b, []byte("skp_")) {
-		return b, 0
+func maskTokens(line []byte) ([]byte, int) {
+	if !bytes.Contains(line, []byte("skp_")) {
+		return line, 0
 	}
-	var out []byte
-	n := 0
-	rest := b
+	var output []byte
+	masked := 0
+	rest := line
 	for {
-		i := bytes.Index(rest, []byte("skp_"))
-		if i < 0 {
+		start := bytes.Index(rest, []byte("skp_"))
+		if start < 0 {
 			break
 		}
-		j := i + 3
-		for j < len(rest) && isB64URL(rest[j]) {
-			j++
+		end := start + 4
+		for end < len(rest) && isBase64URLCharacter(rest[end]) {
+			end++
 		}
-		out = append(out, rest[:i]...)
-		if j-(i+3) >= 20 {
-			out = append(out, "skp_[REDACTED]"...)
-			n++
+		output = append(output, rest[:start]...)
+		if end-(start+4) >= 20 {
+			output = append(output, "skp_[REDACTED]"...)
+			masked++
 		} else {
-			out = append(out, rest[i:j]...)
+			output = append(output, rest[start:end]...)
 		}
-		rest = rest[j:]
+		rest = rest[end:]
 	}
-	return append(out, rest...), n
+	return append(output, rest...), masked
 }
 
-func isB64URL(c byte) bool {
-	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_'
+func isBase64URLCharacter(character byte) bool {
+	return character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z' ||
+		character >= '0' && character <= '9' || character == '-' || character == '_'
 }
 
 // NewRequestID returns a random request id.
 func NewRequestID() string {
-	var b [8]byte
-	_, _ = rand.Read(b[:])
-	return hex.EncodeToString(b[:])
+	var random [8]byte
+	_, _ = rand.Read(random[:])
+	return hex.EncodeToString(random[:])
 }
 
 // Lines with the same key (agent, target, reason) beyond suppressLimit per
@@ -270,64 +273,64 @@ const (
 )
 
 type suppressor struct {
-	mu     sync.Mutex
+	mutex  sync.Mutex
 	start  time.Time
-	counts map[string]*suppEntry
+	counts map[string]*suppressorEntry
 }
 
-type suppEntry struct {
-	n          int
+type suppressorEntry struct {
+	count      int
 	suppressed int
-	attrs      []slog.Attr
+	attributes []slog.Attr
 }
 
-// AllowDenial counts a denial and reports whether to log it. attrs
+// AllowDenial counts a denial and reports whether to log it. attributes
 // describe the key and are used in the summary line.
-func (l *Logger) AllowDenial(key string, attrs ...slog.Attr) bool {
-	l.supp.mu.Lock()
-	now := l.now()
-	var flush map[string]*suppEntry
-	if now.Sub(l.supp.start) >= suppressWindow {
-		flush, l.supp.counts, l.supp.start = l.supp.counts, map[string]*suppEntry{}, now
+func (logger *Logger) AllowDenial(key string, attributes ...slog.Attr) bool {
+	logger.suppressor.mutex.Lock()
+	now := logger.now()
+	var finished map[string]*suppressorEntry
+	if now.Sub(logger.suppressor.start) >= suppressWindow {
+		finished, logger.suppressor.counts, logger.suppressor.start = logger.suppressor.counts, map[string]*suppressorEntry{}, now
 	}
-	e := l.supp.counts[key]
-	if e == nil {
-		e = &suppEntry{attrs: attrs}
-		l.supp.counts[key] = e
+	entry := logger.suppressor.counts[key]
+	if entry == nil {
+		entry = &suppressorEntry{attributes: attributes}
+		logger.suppressor.counts[key] = entry
 	}
-	e.n++
-	allow := e.n <= suppressLimit
+	entry.count++
+	allow := entry.count <= suppressLimit
 	if !allow {
-		e.suppressed++
+		entry.suppressed++
 	}
-	l.supp.mu.Unlock()
-	l.emitSuppressed(flush)
+	logger.suppressor.mutex.Unlock()
+	logger.emitSuppressed(finished)
 	return allow
 }
 
 // FlushSuppressed writes summaries for a finished window; call it
 // periodically.
-func (l *Logger) FlushSuppressed() {
-	l.supp.mu.Lock()
-	var flush map[string]*suppEntry
-	if l.now().Sub(l.supp.start) >= suppressWindow {
-		flush, l.supp.counts, l.supp.start = l.supp.counts, map[string]*suppEntry{}, l.now()
+func (logger *Logger) FlushSuppressed() {
+	logger.suppressor.mutex.Lock()
+	var finished map[string]*suppressorEntry
+	if logger.now().Sub(logger.suppressor.start) >= suppressWindow {
+		finished, logger.suppressor.counts, logger.suppressor.start = logger.suppressor.counts, map[string]*suppressorEntry{}, logger.now()
 	}
-	l.supp.mu.Unlock()
-	l.emitSuppressed(flush)
+	logger.suppressor.mutex.Unlock()
+	logger.emitSuppressed(finished)
 }
 
-func (l *Logger) emitSuppressed(m map[string]*suppEntry) {
-	keys := make([]string, 0, len(m))
-	for k, e := range m {
-		if e.suppressed > 0 {
-			keys = append(keys, k)
+func (logger *Logger) emitSuppressed(entries map[string]*suppressorEntry) {
+	keys := make([]string, 0, len(entries))
+	for key, entry := range entries {
+		if entry.suppressed > 0 {
+			keys = append(keys, key)
 		}
 	}
 	slices.Sort(keys)
-	for _, k := range keys {
-		e := m[k]
-		attrs := append(slices.Clone(e.attrs), slog.Int("suppressed", e.suppressed))
-		_ = l.Log(Security, slog.LevelWarn, "security.deny_suppressed", "repeated denials summarized", attrs...)
+	for _, key := range keys {
+		entry := entries[key]
+		attributes := append(slices.Clone(entry.attributes), slog.Int("suppressed", entry.suppressed))
+		_ = logger.Log(Security, slog.LevelWarn, "security.deny_suppressed", "repeated denials summarized", attributes...)
 	}
 }

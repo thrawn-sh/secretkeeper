@@ -17,14 +17,14 @@ import (
 
 const canary = "cAnArY-9x/Z+q=2"
 
-func set() *Set {
+func canarySet() *Set {
 	return NewSetWith([]*secret.Value{secret.New("api", []byte(canary))}, []Extra{{Name: "api", Value: "user:" + canary}})
 }
 
-func TestVariants(t *testing.T) {
-	s := set()
+func TestVariants(test *testing.T) {
+	set := canarySet()
 	raw := []byte(canary)
-	for _, v := range []string{
+	for _, variant := range []string{
 		canary,
 		base64.StdEncoding.EncodeToString(raw),
 		base64.RawURLEncoding.EncodeToString(raw),
@@ -33,119 +33,119 @@ func TestVariants(t *testing.T) {
 		"cAnArY-9x%2FZ%2Bq%3D2",
 		base64.StdEncoding.EncodeToString([]byte("user:" + canary)),
 	} {
-		in := "before " + v + " after"
-		out, c := s.ReplaceString(in)
-		if out != "before [REDACTED:api] after" || c["api"] != 1 {
-			t.Errorf("variant %q: %q %v", v, out, c)
+		input := "before " + variant + " after"
+		output, counts := set.ReplaceString(input)
+		if output != "before [REDACTED:api] after" || counts["api"] != 1 {
+			test.Errorf("variant %q: %q %v", variant, output, counts)
 		}
 	}
-	if out, c := s.ReplaceString("nothing here"); out != "nothing here" || c != nil {
-		t.Errorf("no match: %q %v", out, c)
+	if output, counts := set.ReplaceString("nothing here"); output != "nothing here" || counts != nil {
+		test.Errorf("no match: %q %v", output, counts)
 	}
 }
 
-func TestLongestFirst(t *testing.T) {
-	s := NewSet([]*secret.Value{secret.New("short", []byte("abcdefgh")), secret.New("long", []byte("abcdefghijkl"))})
-	out, _ := s.ReplaceString("x abcdefghijkl y abcdefgh z")
-	if out != "x [REDACTED:long] y [REDACTED:short] z" {
-		t.Fatal(out)
+func TestLongestFirst(test *testing.T) {
+	set := NewSet([]*secret.Value{secret.New("short", []byte("abcdefgh")), secret.New("long", []byte("abcdefghijkl"))})
+	output, _ := set.ReplaceString("x abcdefghijkl y abcdefgh z")
+	if output != "x [REDACTED:long] y [REDACTED:short] z" {
+		test.Fatal(output)
 	}
 }
 
-func readAll(t *testing.T, s *Set, src io.Reader) (string, Counts) {
-	t.Helper()
-	var got Counts
-	r := NewReader(io.NopCloser(src), s, func(c Counts) { got = c })
-	b, err := io.ReadAll(r)
-	if err != nil {
-		t.Fatal(err)
+func readAll(test *testing.T, set *Set, source io.Reader) (string, Counts) {
+	test.Helper()
+	var reported Counts
+	reader := NewReader(io.NopCloser(source), set, func(counts Counts) { reported = counts })
+	data, readError := io.ReadAll(reader)
+	if readError != nil {
+		test.Fatal(readError)
 	}
-	_ = r.Close()
-	return string(b), got
+	_ = reader.Close()
+	return string(data), reported
 }
 
-func TestReaderAcrossBoundaries(t *testing.T) {
-	s := set()
-	in := strings.Repeat("data: hello world\n\n", 50) + canary + strings.Repeat("x", 1000) + hex.EncodeToString([]byte(canary)) + "tail"
-	want, _ := s.ReplaceString(in)
-	for _, src := range []io.Reader{
-		strings.NewReader(in),
-		iotest.OneByteReader(strings.NewReader(in)),
-		iotest.HalfReader(strings.NewReader(in)),
-		iotest.DataErrReader(strings.NewReader(in)),
+func TestReaderAcrossBoundaries(test *testing.T) {
+	set := canarySet()
+	input := strings.Repeat("data: hello world\n\n", 50) + canary + strings.Repeat("x", 1000) + hex.EncodeToString([]byte(canary)) + "tail"
+	want, _ := set.ReplaceString(input)
+	for _, source := range []io.Reader{
+		strings.NewReader(input),
+		iotest.OneByteReader(strings.NewReader(input)),
+		iotest.HalfReader(strings.NewReader(input)),
+		iotest.DataErrReader(strings.NewReader(input)),
 	} {
-		got, c := readAll(t, s, src)
-		if got != want || c["api"] != 2 {
-			t.Fatalf("got %d bytes, counts %v", len(got), c)
+		got, counts := readAll(test, set, source)
+		if got != want || counts["api"] != 2 {
+			test.Fatalf("got %d bytes, counts %v", len(got), counts)
 		}
 	}
 }
 
-func TestReaderRandomChunks(t *testing.T) {
-	s := set()
-	rng := rand.New(rand.NewPCG(1, 2))
-	for i := range 200 {
-		var b bytes.Buffer
+func TestReaderRandomChunks(test *testing.T) {
+	set := canarySet()
+	random := rand.New(rand.NewPCG(1, 2))
+	for caseIndex := range 200 {
+		var builder bytes.Buffer
 		for range 20 {
-			switch rng.IntN(4) {
+			switch random.IntN(4) {
 			case 0:
-				b.WriteString(canary)
+				builder.WriteString(canary)
 			case 1:
-				b.WriteString(canary[:rng.IntN(len(canary))])
+				builder.WriteString(canary[:random.IntN(len(canary))])
 			default:
-				b.WriteString(strings.Repeat("y", rng.IntN(40)))
+				builder.WriteString(strings.Repeat("y", random.IntN(40)))
 			}
 		}
-		in := b.String()
-		want, _ := s.ReplaceString(in)
-		got, _ := readAll(t, s, &chunked{data: []byte(in), rng: rng})
+		input := builder.String()
+		want, _ := set.ReplaceString(input)
+		got, _ := readAll(test, set, &chunked{data: []byte(input), random: random})
 		if got != want {
-			t.Fatalf("case %d:\n in %q\ngot %q\nwant %q", i, in, got, want)
+			test.Fatalf("case %d:\n in %q\ngot %q\nwant %q", caseIndex, input, got, want)
 		}
 		if strings.Contains(got, canary) {
-			t.Fatalf("leak in case %d", i)
+			test.Fatalf("leak in case %d", caseIndex)
 		}
 	}
 }
 
 type chunked struct {
-	data []byte
-	rng  *rand.Rand
+	data   []byte
+	random *rand.Rand
 }
 
-func (c *chunked) Read(p []byte) (int, error) {
-	if len(c.data) == 0 {
+func (source *chunked) Read(destination []byte) (int, error) {
+	if len(source.data) == 0 {
 		return 0, io.EOF
 	}
-	n := min(len(p), 1+c.rng.IntN(7), len(c.data))
-	copy(p, c.data[:n])
-	c.data = c.data[n:]
-	return n, nil
+	count := min(len(destination), 1+source.random.IntN(7), len(source.data))
+	copy(destination, source.data[:count])
+	source.data = source.data[count:]
+	return count, nil
 }
 
-func TestReaderDoesNotHoldCompleteLines(t *testing.T) {
+func TestReaderDoesNotHoldCompleteLines(test *testing.T) {
 	// An SSE event must come out of the reader as soon as it is read.
-	s := set()
-	pr, pw := io.Pipe()
-	r := NewReader(pr, s, nil)
-	go func() { _, _ = pw.Write([]byte("data: {\"x\":1}\n\n")) }()
-	buf := make([]byte, 100)
-	n, err := r.Read(buf)
-	if err != nil || string(buf[:n]) != "data: {\"x\":1}\n\n" {
-		t.Fatalf("%q %v", buf[:n], err)
+	set := canarySet()
+	pipeReader, pipeWriter := io.Pipe()
+	reader := NewReader(pipeReader, set, nil)
+	go func() { _, _ = pipeWriter.Write([]byte("data: {\"x\":1}\n\n")) }()
+	buffer := make([]byte, 100)
+	count, readError := reader.Read(buffer)
+	if readError != nil || string(buffer[:count]) != "data: {\"x\":1}\n\n" {
+		test.Fatalf("%q %v", buffer[:count], readError)
 	}
-	_ = pw.Close()
+	_ = pipeWriter.Close()
 }
 
-func FuzzReader(f *testing.F) {
-	f.Add([]byte("abc"+canary+"def"), uint8(3))
-	f.Fuzz(func(t *testing.T, data []byte, step uint8) {
-		s := set()
-		want, _ := s.Replace(data)
-		st := int(step%16) + 1
-		got, _ := readAll(t, s, &fixed{data: data, step: st})
+func FuzzReader(fuzzTarget *testing.F) {
+	fuzzTarget.Add([]byte("abc"+canary+"def"), uint8(3))
+	fuzzTarget.Fuzz(func(test *testing.T, data []byte, step uint8) {
+		set := canarySet()
+		want, _ := set.Replace(data)
+		stepSize := int(step%16) + 1
+		got, _ := readAll(test, set, &fixed{data: data, step: stepSize})
 		if got != string(want) {
-			t.Fatalf("mismatch")
+			test.Fatalf("mismatch")
 		}
 	})
 }
@@ -155,12 +155,12 @@ type fixed struct {
 	step int
 }
 
-func (f *fixed) Read(p []byte) (int, error) {
-	if len(f.data) == 0 {
+func (source *fixed) Read(destination []byte) (int, error) {
+	if len(source.data) == 0 {
 		return 0, io.EOF
 	}
-	n := min(len(p), f.step, len(f.data))
-	copy(p, f.data[:n])
-	f.data = f.data[n:]
-	return n, nil
+	count := min(len(destination), source.step, len(source.data))
+	copy(destination, source.data[:count])
+	source.data = source.data[count:]
+	return count, nil
 }

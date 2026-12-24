@@ -20,14 +20,14 @@ import (
 )
 
 type pattern struct {
-	name string
-	b    []byte
+	name  string
+	bytes []byte
 }
 
 // Set is an immutable set of patterns.
 type Set struct {
-	patterns []pattern // longest first
-	maxLen   int
+	patterns      []pattern // longest first
+	maximumLength int
 }
 
 // Marker returns the replacement text for a secret name.
@@ -35,11 +35,11 @@ func Marker(name string) string { return "[REDACTED:" + name + "]" }
 
 // NewSet builds a set from secrets.
 func NewSet(secrets []*secret.Value) *Set {
-	b := &builder{}
-	for _, s := range secrets {
-		b.add(s.Name(), s.Reveal())
+	setBuilder := &builder{}
+	for _, secretValue := range secrets {
+		setBuilder.add(secretValue.Name(), secretValue.Reveal())
 	}
-	return b.build()
+	return setBuilder.build()
 }
 
 // Extra is an additional plain value with the name used in its marker,
@@ -50,156 +50,156 @@ type Extra struct {
 
 // NewSetWith builds a set from secrets and extra values.
 func NewSetWith(secrets []*secret.Value, extras []Extra) *Set {
-	b := &builder{}
-	for _, s := range secrets {
-		b.add(s.Name(), s.Reveal())
+	setBuilder := &builder{}
+	for _, secretValue := range secrets {
+		setBuilder.add(secretValue.Name(), secretValue.Reveal())
 	}
-	for _, e := range extras {
-		b.add(e.Name, e.Value)
+	for _, extra := range extras {
+		setBuilder.add(extra.Name, extra.Value)
 	}
-	return b.build()
+	return setBuilder.build()
 }
 
 type builder struct {
 	patterns []pattern
 }
 
-func (b *builder) add(name, v string) {
-	if v == "" {
+func (setBuilder *builder) add(name, value string) {
+	if value == "" {
 		return
 	}
-	raw := []byte(v)
-	js, _ := json.Marshal(v)
+	raw := []byte(value)
+	jsonQuoted, _ := json.Marshal(value)
 	variants := []string{
-		v,
+		value,
 		base64.StdEncoding.EncodeToString(raw),
 		base64.RawStdEncoding.EncodeToString(raw),
 		base64.URLEncoding.EncodeToString(raw),
 		base64.RawURLEncoding.EncodeToString(raw),
 		hex.EncodeToString(raw),
 		strings.ToUpper(hex.EncodeToString(raw)),
-		url.QueryEscape(v),
-		url.PathEscape(v),
-		string(js[1 : len(js)-1]),
+		url.QueryEscape(value),
+		url.PathEscape(value),
+		string(jsonQuoted[1 : len(jsonQuoted)-1]),
 	}
-	for _, s := range variants {
-		b.patterns = append(b.patterns, pattern{name: name, b: []byte(s)})
+	for _, variant := range variants {
+		setBuilder.patterns = append(setBuilder.patterns, pattern{name: name, bytes: []byte(variant)})
 	}
 }
 
-func (b *builder) build() *Set {
-	ps := b.patterns
-	slices.SortFunc(ps, func(x, y pattern) int {
-		if len(x.b) != len(y.b) {
-			return len(y.b) - len(x.b)
+func (setBuilder *builder) build() *Set {
+	patterns := setBuilder.patterns
+	slices.SortFunc(patterns, func(first, second pattern) int {
+		if len(first.bytes) != len(second.bytes) {
+			return len(second.bytes) - len(first.bytes)
 		}
-		if c := strings.Compare(x.name, y.name); c != 0 {
-			return c
+		if comparison := strings.Compare(first.name, second.name); comparison != 0 {
+			return comparison
 		}
-		return bytes.Compare(x.b, y.b)
+		return bytes.Compare(first.bytes, second.bytes)
 	})
-	ps = slices.CompactFunc(ps, func(x, y pattern) bool { return bytes.Equal(x.b, y.b) })
-	s := &Set{patterns: ps}
-	for _, p := range ps {
-		s.maxLen = max(s.maxLen, len(p.b))
+	patterns = slices.CompactFunc(patterns, func(first, second pattern) bool { return bytes.Equal(first.bytes, second.bytes) })
+	set := &Set{patterns: patterns}
+	for _, candidate := range patterns {
+		set.maximumLength = max(set.maximumLength, len(candidate.bytes))
 	}
-	return s
+	return set
 }
 
 // Empty reports whether the set has no patterns.
-func (s *Set) Empty() bool { return s == nil || len(s.patterns) == 0 }
+func (set *Set) Empty() bool { return set == nil || len(set.patterns) == 0 }
 
 // Counts maps secret names to the number of matches.
 type Counts map[string]int
 
-func (c Counts) add(o Counts) {
-	for k, v := range o {
-		c[k] += v
+func (counts Counts) add(other Counts) {
+	for name, count := range other {
+		counts[name] += count
 	}
 }
 
 // Total returns the number of matches.
-func (c Counts) Total() int {
-	n := 0
-	for _, v := range c {
-		n += v
+func (counts Counts) Total() int {
+	total := 0
+	for _, count := range counts {
+		total += count
 	}
-	return n
+	return total
 }
 
 // Names returns the secret names with matches, sorted.
-func (c Counts) Names() []string {
-	out := make([]string, 0, len(c))
-	for k := range c {
-		out = append(out, k)
+func (counts Counts) Names() []string {
+	names := make([]string, 0, len(counts))
+	for name := range counts {
+		names = append(names, name)
 	}
-	slices.Sort(out)
-	return out
+	slices.Sort(names)
+	return names
 }
 
 // next finds the earliest match at or after 0; the longest at that index.
-func (s *Set) next(b []byte) (int, *pattern) {
-	best := -1
-	var bp *pattern
-	for i := range s.patterns {
-		p := &s.patterns[i]
-		limit := len(b)
-		if best >= 0 {
-			limit = min(len(b), best+len(p.b))
+func (set *Set) next(data []byte) (int, *pattern) {
+	bestIndex := -1
+	var bestPattern *pattern
+	for patternIndex := range set.patterns {
+		candidate := &set.patterns[patternIndex]
+		limit := len(data)
+		if bestIndex >= 0 {
+			limit = min(len(data), bestIndex+len(candidate.bytes))
 		}
-		idx := bytes.Index(b[:limit], p.b)
-		if idx >= 0 && (best < 0 || idx < best) {
-			best, bp = idx, p
+		matchIndex := bytes.Index(data[:limit], candidate.bytes)
+		if matchIndex >= 0 && (bestIndex < 0 || matchIndex < bestIndex) {
+			bestIndex, bestPattern = matchIndex, candidate
 		}
 	}
-	return best, bp
+	return bestIndex, bestPattern
 }
 
-// Replace replaces all matches in b.
-func (s *Set) Replace(b []byte) ([]byte, Counts) {
-	if s.Empty() {
-		return b, nil
+// Replace replaces all matches in data.
+func (set *Set) Replace(data []byte) ([]byte, Counts) {
+	if set.Empty() {
+		return data, nil
 	}
-	var out []byte
+	var output []byte
 	var counts Counts
-	rest := b
+	rest := data
 	for {
-		idx, p := s.next(rest)
-		if idx < 0 {
+		matchIndex, match := set.next(rest)
+		if matchIndex < 0 {
 			break
 		}
 		if counts == nil {
 			counts = Counts{}
-			out = make([]byte, 0, len(b))
+			output = make([]byte, 0, len(data))
 		}
-		out = append(out, rest[:idx]...)
-		out = append(out, Marker(p.name)...)
-		counts[p.name]++
-		rest = rest[idx+len(p.b):]
+		output = append(output, rest[:matchIndex]...)
+		output = append(output, Marker(match.name)...)
+		counts[match.name]++
+		rest = rest[matchIndex+len(match.bytes):]
 	}
 	if counts == nil {
-		return b, nil
+		return data, nil
 	}
-	return append(out, rest...), counts
+	return append(output, rest...), counts
 }
 
 // ReplaceString is Replace for strings.
-func (s *Set) ReplaceString(v string) (string, Counts) {
-	out, c := s.Replace([]byte(v))
-	if c == nil {
-		return v, nil
+func (set *Set) ReplaceString(value string) (string, Counts) {
+	output, counts := set.Replace([]byte(value))
+	if counts == nil {
+		return value, nil
 	}
-	return string(out), c
+	return string(output), counts
 }
 
-// carryLen returns the length of the longest suffix of b that is a proper
-// prefix of a pattern: those bytes must wait for the next read.
-func (s *Set) carryLen(b []byte) int {
-	for n := min(len(b), s.maxLen-1); n > 0; n-- {
-		tail := b[len(b)-n:]
-		for _, p := range s.patterns {
-			if len(p.b) > n && bytes.HasPrefix(p.b, tail) {
-				return n
+// carryLength returns the length of the longest suffix of data that is a
+// proper prefix of a pattern: those bytes must wait for the next read.
+func (set *Set) carryLength(data []byte) int {
+	for length := min(len(data), set.maximumLength-1); length > 0; length-- {
+		tail := data[len(data)-length:]
+		for _, candidate := range set.patterns {
+			if len(candidate.bytes) > length && bytes.HasPrefix(candidate.bytes, tail) {
+				return length
 			}
 		}
 	}
@@ -209,83 +209,83 @@ func (s *Set) carryLen(b []byte) int {
 // Reader masks matches in a stream. Bytes are held back only while they
 // could be the start of a match, so streams (SSE) are not delayed.
 type Reader struct {
-	src     io.ReadCloser
-	set     *Set
-	buf     []byte
-	pending []byte
-	carry   []byte
-	eof     bool
-	counts  Counts
-	done    func(Counts)
+	source     io.ReadCloser
+	set        *Set
+	readBuffer []byte
+	pending    []byte
+	carry      []byte
+	endOfFile  bool
+	counts     Counts
+	done       func(Counts)
 }
 
-// NewReader wraps src; done is called once with the match counts at EOF
-// or Close.
-func NewReader(src io.ReadCloser, set *Set, done func(Counts)) *Reader {
-	return &Reader{src: src, set: set, buf: make([]byte, 32<<10), counts: Counts{}, done: done}
+// NewReader wraps source; done is called once with the match counts at
+// EOF or Close.
+func NewReader(source io.ReadCloser, set *Set, done func(Counts)) *Reader {
+	return &Reader{source: source, set: set, readBuffer: make([]byte, 32<<10), counts: Counts{}, done: done}
 }
 
-func (r *Reader) finish() {
-	if r.done != nil {
-		r.done(r.counts)
-		r.done = nil
+func (reader *Reader) finish() {
+	if reader.done != nil {
+		reader.done(reader.counts)
+		reader.done = nil
 	}
 }
 
 // Read implements io.Reader.
-func (r *Reader) Read(p []byte) (int, error) {
-	for len(r.pending) == 0 {
-		if r.eof {
-			if len(r.carry) > 0 {
-				r.pending, r.carry = r.carry, nil
+func (reader *Reader) Read(destination []byte) (int, error) {
+	for len(reader.pending) == 0 {
+		if reader.endOfFile {
+			if len(reader.carry) > 0 {
+				reader.pending, reader.carry = reader.carry, nil
 				break
 			}
-			r.finish()
+			reader.finish()
 			return 0, io.EOF
 		}
-		n, err := r.src.Read(r.buf)
-		if n > 0 {
-			data := append(r.carry, r.buf[:n]...)
-			out, c := r.set.Replace(data)
-			r.counts.add(c)
-			k := r.set.carryLen(out)
-			r.pending = out[:len(out)-k]
-			r.carry = append([]byte(nil), out[len(out)-k:]...)
+		readCount, readError := reader.source.Read(reader.readBuffer)
+		if readCount > 0 {
+			data := append(reader.carry, reader.readBuffer[:readCount]...)
+			output, counts := reader.set.Replace(data)
+			reader.counts.add(counts)
+			carried := reader.set.carryLength(output)
+			reader.pending = output[:len(output)-carried]
+			reader.carry = append([]byte(nil), output[len(output)-carried:]...)
 		}
-		if err != nil {
-			if err != io.EOF {
-				return 0, err
+		if readError != nil {
+			if readError != io.EOF {
+				return 0, readError
 			}
-			r.eof = true
+			reader.endOfFile = true
 		}
 	}
-	n := copy(p, r.pending)
-	r.pending = r.pending[n:]
-	return n, nil
+	copied := copy(destination, reader.pending)
+	reader.pending = reader.pending[copied:]
+	return copied, nil
 }
 
 // Close closes the source.
-func (r *Reader) Close() error {
-	r.finish()
-	return r.src.Close()
+func (reader *Reader) Close() error {
+	reader.finish()
+	return reader.source.Close()
 }
 
-// ContainsFold reports whether s contains a pattern, ignoring case (for
-// header names, which are case-insensitive), and returns the names.
-func (s *Set) ContainsFold(v string) Counts {
-	if s.Empty() {
+// ContainsFold reports whether value contains a pattern, ignoring case
+// (for header names, which are case-insensitive), and returns the names.
+func (set *Set) ContainsFold(value string) Counts {
+	if set.Empty() {
 		return nil
 	}
-	lv := strings.ToLower(v)
-	var c Counts
-	for _, p := range s.patterns {
-		if strings.Contains(lv, strings.ToLower(string(p.b))) {
-			if c == nil {
-				c = Counts{}
+	lowerValue := strings.ToLower(value)
+	var counts Counts
+	for _, candidate := range set.patterns {
+		if strings.Contains(lowerValue, strings.ToLower(string(candidate.bytes))) {
+			if counts == nil {
+				counts = Counts{}
 			}
-			c[p.name]++
+			counts[candidate.name]++
 			break
 		}
 	}
-	return c
+	return counts
 }

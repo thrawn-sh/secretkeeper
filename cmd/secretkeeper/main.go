@@ -48,292 +48,304 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-func run(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 {
-		_, _ = io.WriteString(stderr, usage)
+func run(arguments []string, standardOutput, standardError io.Writer) int {
+	if len(arguments) == 0 {
+		_, _ = io.WriteString(standardError, usage)
 		return 2
 	}
-	switch args[0] {
+	switch arguments[0] {
 	case "-version", "--version", "version":
-		_, _ = fmt.Fprintf(stdout, "secretkeeper %s\n", version)
+		_, _ = fmt.Fprintf(standardOutput, "secretkeeper %s\n", version)
 		return 0
 	case "token":
-		return cmdToken(stdout, stderr)
+		return commandToken(standardOutput, standardError)
 	case "check":
-		return cmdCheck(args[1:], stdout, stderr)
+		return commandCheck(arguments[1:], standardOutput, standardError)
 	case "serve":
-		return cmdServe(args[1:], stderr)
+		return commandServe(arguments[1:], standardError)
 	case "health":
-		return cmdHealth(args[1:], stderr)
+		return commandHealth(arguments[1:], standardError)
 	case "-h", "--help", "help":
-		_, _ = io.WriteString(stdout, usage)
+		_, _ = io.WriteString(standardOutput, usage)
 		return 0
 	default:
-		_, _ = fmt.Fprintf(stderr, "secretkeeper: unknown command %q\n\n%s", args[0], usage)
+		_, _ = fmt.Fprintf(standardError, "secretkeeper: unknown command %q\n\n%s", arguments[0], usage)
 		return 2
 	}
 }
 
-func defaultConfig() string {
-	if p := os.Getenv("SECRETKEEPER_CONFIG"); p != "" {
-		return p
+func defaultConfigurationPath() string {
+	if path := os.Getenv("SECRETKEEPER_CONFIG"); path != "" {
+		return path
 	}
 	return "/etc/secretkeeper/config.yaml"
 }
 
-func cmdToken(stdout, stderr io.Writer) int {
-	tok, hash, err := auth.NewToken()
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "secretkeeper: no randomness available")
+func commandToken(standardOutput, standardError io.Writer) int {
+	token, hash, tokenError := auth.NewToken()
+	if tokenError != nil {
+		_, _ = fmt.Fprintln(standardError, "secretkeeper: no randomness available")
 		return 1
 	}
-	_, _ = fmt.Fprintf(stdout, "token: %s\ntoken_sha256: %s\n", tok, hash)
+	_, _ = fmt.Fprintf(standardOutput, "token: %s\ntoken_sha256: %s\n", token, hash)
 	return 0
 }
 
-func cmdCheck(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("check", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	path := fs.String("config", defaultConfig(), "configuration file")
-	if err := fs.Parse(args); err != nil {
+func commandCheck(arguments []string, standardOutput, standardError io.Writer) int {
+	flags := flag.NewFlagSet("check", flag.ContinueOnError)
+	flags.SetOutput(standardError)
+	path := flags.String("config", defaultConfigurationPath(), "configuration file")
+	if parseError := flags.Parse(arguments); parseError != nil {
 		return 2
 	}
-	cfg, err := config.Load(*path, config.Options{})
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, err)
+	configuration, loadError := config.Load(*path, config.Options{})
+	if loadError != nil {
+		_, _ = fmt.Fprintln(standardError, loadError)
 		return 1
 	}
-	for _, w := range cfg.Warnings {
-		_, _ = fmt.Fprintln(stdout, "warning:", w)
+	for _, warning := range configuration.Warnings {
+		_, _ = fmt.Fprintln(standardOutput, "warning:", warning)
 	}
-	_, _ = fmt.Fprintf(stdout, "ok: %d agents, %d rules, %d secrets\n", len(cfg.Agents), len(cfg.Rules), len(cfg.Secrets))
+	_, _ = fmt.Fprintf(standardOutput, "ok: %d agents, %d rules, %d secrets\n",
+		len(configuration.Agents), len(configuration.Rules), len(configuration.Secrets))
 	return 0
 }
 
-func cmdServe(args []string, stderr io.Writer) int {
-	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	path := fs.String("config", defaultConfig(), "configuration file")
-	poll := fs.Duration("poll", 2*time.Second, "interval to check the configuration and secret files for changes (0: only SIGHUP)")
-	if err := fs.Parse(args); err != nil {
+func commandServe(arguments []string, standardError io.Writer) int {
+	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
+	flags.SetOutput(standardError)
+	path := flags.String("config", defaultConfigurationPath(), "configuration file")
+	pollInterval := flags.Duration("poll", 2*time.Second, "interval to check the configuration and secret files for changes (0: only SIGHUP)")
+	if parseError := flags.Parse(arguments); parseError != nil {
 		return 2
 	}
 
-	cfg, err := config.Load(*path, config.Options{})
-	if err != nil {
+	configuration, loadError := config.Load(*path, config.Options{})
+	if loadError != nil {
 		// No logger yet: the level and format come from the file.
-		_, _ = fmt.Fprintln(stderr, err)
+		_, _ = fmt.Fprintln(standardError, loadError)
 		return 1
 	}
-	logger, err := newLogger(cfg, os.Stdout)
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "secretkeeper:", err)
+	logger, loggerError := newLogger(configuration, os.Stdout)
+	if loggerError != nil {
+		_, _ = fmt.Fprintln(standardError, "secretkeeper:", loggerError)
 		return 1
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	stopContext, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	var lc net.ListenConfig
-	m := metrics.New()
-	srv := proxy.New(logger, m, proxy.Options{})
-	srv.Apply(cfg)
-	logLoaded(logger, cfg, "start")
+	var listenConfiguration net.ListenConfig
+	metricsRegistry := metrics.New()
+	proxyHandler := proxy.New(logger, metricsRegistry, proxy.Options{})
+	proxyHandler.Apply(configuration)
+	logLoaded(logger, configuration, "start")
 
-	ln, err := lc.Listen(ctx, "tcp", cfg.Listen.Proxy)
-	if err != nil {
-		_ = logger.Log(logging.Lifecycle, slog.LevelError, "lifecycle.listen_failed", "cannot listen", slog.String("addr", cfg.Listen.Proxy))
+	proxyListener, listenError := listenConfiguration.Listen(stopContext, "tcp", configuration.Listen.Proxy)
+	if listenError != nil {
+		_ = logger.Log(logging.Lifecycle, slog.LevelError, "lifecycle.listen_failed", "cannot listen", slog.String("addr", configuration.Listen.Proxy))
 		return 1
 	}
 	proxyServer := &http.Server{
-		Handler:           srv,
+		Handler:           proxyHandler,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    256 << 10,
 		ErrorLog:          log.New(io.Discard, "", 0),
 	}
-	errc := make(chan error, 2)
-	go func() { errc <- proxyServer.Serve(netutil.LimitListener(ln, 1024)) }()
+	serveErrors := make(chan error, 2)
+	go func() { serveErrors <- proxyServer.Serve(netutil.LimitListener(proxyListener, 1024)) }()
 
 	var healthServer *http.Server
-	if cfg.Listen.Health != "" {
-		hl, err := lc.Listen(ctx, "tcp", cfg.Listen.Health)
-		if err != nil {
-			_ = logger.Log(logging.Lifecycle, slog.LevelError, "lifecycle.listen_failed", "cannot listen", slog.String("addr", cfg.Listen.Health))
+	if configuration.Listen.Health != "" {
+		healthListener, healthListenError := listenConfiguration.Listen(stopContext, "tcp", configuration.Listen.Health)
+		if healthListenError != nil {
+			_ = logger.Log(logging.Lifecycle, slog.LevelError, "lifecycle.listen_failed", "cannot listen", slog.String("addr", configuration.Listen.Health))
 			return 1
 		}
-		healthServer = &http.Server{Handler: healthHandler(srv, m), ReadHeaderTimeout: 5 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
-		go func() { errc <- healthServer.Serve(hl) }()
+		healthServer = &http.Server{
+			Handler:           healthHandler(proxyHandler, metricsRegistry),
+			ReadHeaderTimeout: 5 * time.Second,
+			ErrorLog:          log.New(io.Discard, "", 0),
+		}
+		go func() { serveErrors <- healthServer.Serve(healthListener) }()
 	}
 	_ = logger.Log(logging.Lifecycle, slog.LevelInfo, "lifecycle.started", "secretkeeper started",
-		slog.String("version", version), slog.String("proxy", cfg.Listen.Proxy), slog.String("health", cfg.Listen.Health))
+		slog.String("version", version), slog.String("proxy", configuration.Listen.Proxy), slog.String("health", configuration.Listen.Health))
 
-	hup := make(chan os.Signal, 1)
-	signal.Notify(hup, syscall.SIGHUP)
-	defer signal.Stop(hup)
-	r := &reloader{path: *path, log: logger, srv: srv, metrics: m, current: cfg, sum: fingerprint(cfg.Files)}
-
-	var tick <-chan time.Time
-	if *poll > 0 {
-		t := time.NewTicker(*poll)
-		defer t.Stop()
-		tick = t.C
+	hangupSignals := make(chan os.Signal, 1)
+	signal.Notify(hangupSignals, syscall.SIGHUP)
+	defer signal.Stop(hangupSignals)
+	configurationReloader := &reloader{
+		path:             *path,
+		logger:           logger,
+		proxyHandler:     proxyHandler,
+		metricsRegistry:  metricsRegistry,
+		current:          configuration,
+		filesFingerprint: fingerprint(configuration.Files),
 	}
-	flush := time.NewTicker(10 * time.Second)
-	defer flush.Stop()
 
-	code := 0
-loop:
+	var pollTicks <-chan time.Time
+	if *pollInterval > 0 {
+		pollTicker := time.NewTicker(*pollInterval)
+		defer pollTicker.Stop()
+		pollTicks = pollTicker.C
+	}
+	flushTicker := time.NewTicker(10 * time.Second)
+	defer flushTicker.Stop()
+
+	exitCode := 0
+eventLoop:
 	for {
 		select {
-		case <-ctx.Done():
-			break loop
-		case err := <-errc:
-			if !errors.Is(err, http.ErrServerClosed) {
+		case <-stopContext.Done():
+			break eventLoop
+		case serveError := <-serveErrors:
+			if !errors.Is(serveError, http.ErrServerClosed) {
 				_ = logger.Log(logging.Lifecycle, slog.LevelError, "lifecycle.serve_failed", "server stopped unexpectedly")
-				code = 1
+				exitCode = 1
 			}
-			break loop
-		case <-hup:
-			r.reload("sighup")
-		case <-tick:
-			if fingerprint(r.current.Files) != r.sum {
-				r.reload("file_changed")
+			break eventLoop
+		case <-hangupSignals:
+			configurationReloader.reload("sighup")
+		case <-pollTicks:
+			if fingerprint(configurationReloader.current.Files) != configurationReloader.filesFingerprint {
+				configurationReloader.reload("file_changed")
 			}
-		case <-flush.C:
+		case <-flushTicker.C:
 			logger.FlushSuppressed()
 		}
 	}
 
-	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	shutdownContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_ = proxyServer.Shutdown(shutdown)
+	_ = proxyServer.Shutdown(shutdownContext)
 	if healthServer != nil {
-		_ = healthServer.Shutdown(shutdown)
+		_ = healthServer.Shutdown(shutdownContext)
 	}
 	logger.FlushSuppressed()
 	_ = logger.Log(logging.Lifecycle, slog.LevelInfo, "lifecycle.stopped", "secretkeeper stopped")
-	return code
+	return exitCode
 }
 
-func newLogger(cfg *config.Config, out io.Writer) (*logging.Logger, error) {
-	global, classes, err := logging.LevelsFromEnvironment(os.Getenv, cfg.Log.Level)
-	if err != nil {
-		return nil, err
+func newLogger(configuration *config.Config, output io.Writer) (*logging.Logger, error) {
+	global, classes, levelError := logging.LevelsFromEnvironment(os.Getenv, configuration.Log.Level)
+	if levelError != nil {
+		return nil, levelError
 	}
 	format := os.Getenv("LOG_FORMAT")
 	if format == "" {
-		format = cfg.Log.Format
+		format = configuration.Log.Format
 	}
 	switch format {
 	case "", "json", "text":
 	default:
 		return nil, fmt.Errorf("LOG_FORMAT must be json or text")
 	}
-	return logging.New(out, logging.Options{Text: format == "text", Level: global, ClassLevels: classes}), nil
+	return logging.New(output, logging.Options{Text: format == "text", Level: global, ClassLevels: classes}), nil
 }
 
-func logLoaded(l *logging.Logger, cfg *config.Config, trigger string) {
-	for _, w := range cfg.Warnings {
-		_ = l.Log(logging.Config, slog.LevelWarn, "config.warning", w)
+func logLoaded(logger *logging.Logger, configuration *config.Config, trigger string) {
+	for _, warning := range configuration.Warnings {
+		_ = logger.Log(logging.Config, slog.LevelWarn, "config.warning", warning)
 	}
-	_ = l.Log(logging.Config, slog.LevelInfo, "config.loaded", "configuration active",
-		slog.String("trigger", trigger), slog.Int("agents", len(cfg.Agents)),
-		slog.Int("rules", len(cfg.Rules)), slog.Int("secrets", len(cfg.Secrets)))
+	_ = logger.Log(logging.Config, slog.LevelInfo, "config.loaded", "configuration active",
+		slog.String("trigger", trigger), slog.Int("agents", len(configuration.Agents)),
+		slog.Int("rules", len(configuration.Rules)), slog.Int("secrets", len(configuration.Secrets)))
 }
 
 type reloader struct {
-	path    string
-	log     *logging.Logger
-	srv     *proxy.Server
-	metrics *metrics.Registry
-	current *config.Config
-	sum     [32]byte
+	path             string
+	logger           *logging.Logger
+	proxyHandler     *proxy.Server
+	metricsRegistry  *metrics.Registry
+	current          *config.Config
+	filesFingerprint [32]byte
 }
 
 // reload loads the configuration again; a bad one is rejected and the
 // active one stays.
-func (r *reloader) reload(trigger string) {
-	cfg, err := config.Load(r.path, config.Options{})
-	if err != nil {
+func (configurationReloader *reloader) reload(trigger string) {
+	configuration, loadError := config.Load(configurationReloader.path, config.Options{})
+	if loadError != nil {
 		// Remember the failed state, so it is not retried every poll.
-		r.sum = fingerprint(r.current.Files)
-		var ce *config.Error
+		configurationReloader.filesFingerprint = fingerprint(configurationReloader.current.Files)
+		var configurationError *config.Error
 		problems := []string{"configuration could not be loaded"}
-		if errors.As(err, &ce) {
-			problems = ce.Problems
+		if errors.As(loadError, &configurationError) {
+			problems = configurationError.Problems
 		}
-		r.metrics.Increment("secretkeeper_config_reloads_total", "result", "rejected")
-		_ = r.log.Log(logging.Config, slog.LevelWarn, "config.rejected", "new configuration rejected, previous one stays active",
+		configurationReloader.metricsRegistry.Increment("secretkeeper_config_reloads_total", "result", "rejected")
+		_ = configurationReloader.logger.Log(logging.Config, slog.LevelWarn, "config.rejected", "new configuration rejected, previous one stays active",
 			slog.String("trigger", trigger), slog.Any("problems", problems))
 		return
 	}
-	r.srv.Apply(cfg)
-	r.current = cfg
-	r.sum = fingerprint(cfg.Files)
-	r.metrics.Increment("secretkeeper_config_reloads_total", "result", "loaded")
-	logLoaded(r.log, cfg, trigger)
+	configurationReloader.proxyHandler.Apply(configuration)
+	configurationReloader.current = configuration
+	configurationReloader.filesFingerprint = fingerprint(configuration.Files)
+	configurationReloader.metricsRegistry.Increment("secretkeeper_config_reloads_total", "result", "loaded")
+	logLoaded(configurationReloader.logger, configuration, trigger)
 }
 
 // fingerprint hashes the contents of the files (config, secrets, CAs).
 func fingerprint(files []string) [32]byte {
-	h := sha256.New()
-	for _, f := range files {
-		_, _ = io.WriteString(h, f+"\x00")
-		if data, err := os.ReadFile(f); err == nil { // #nosec G304 -- files named in the operator's config
-			_, _ = h.Write(data)
+	hasher := sha256.New()
+	for _, file := range files {
+		_, _ = io.WriteString(hasher, file+"\x00")
+		if data, readError := os.ReadFile(file); readError == nil { // #nosec G304 -- files named in the operator's config
+			_, _ = hasher.Write(data)
 			clear(data)
 		} else {
-			_, _ = io.WriteString(h, "\x00missing")
+			_, _ = io.WriteString(hasher, "\x00missing")
 		}
-		_, _ = io.WriteString(h, "\x00")
+		_, _ = io.WriteString(hasher, "\x00")
 	}
-	var out [32]byte
-	copy(out[:], h.Sum(nil))
-	return out
+	var sum [32]byte
+	copy(sum[:], hasher.Sum(nil))
+	return sum
 }
 
-func healthHandler(srv *proxy.Server, m *metrics.Registry) http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, "ok\n")
+func healthHandler(proxyHandler *proxy.Server, metricsRegistry *metrics.Registry) http.Handler {
+	serveMux := http.NewServeMux()
+	serveMux.HandleFunc("GET /healthz", func(responseWriter http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(responseWriter, "ok\n")
 	})
-	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
-		if !srv.Ready() {
-			http.Error(w, "not ready", http.StatusServiceUnavailable)
+	serveMux.HandleFunc("GET /readyz", func(responseWriter http.ResponseWriter, _ *http.Request) {
+		if !proxyHandler.Ready() {
+			http.Error(responseWriter, "not ready", http.StatusServiceUnavailable)
 			return
 		}
-		_, _ = io.WriteString(w, "ready\n")
+		_, _ = io.WriteString(responseWriter, "ready\n")
 	})
-	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-		_, _ = m.WriteTo(w)
+	serveMux.HandleFunc("GET /metrics", func(responseWriter http.ResponseWriter, _ *http.Request) {
+		responseWriter.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		_, _ = metricsRegistry.WriteTo(responseWriter)
 	})
-	return mux
+	return serveMux
 }
 
-// cmdHealth asks the readiness endpoint; the image has no shell or curl.
-func cmdHealth(args []string, stderr io.Writer) int {
-	fs := flag.NewFlagSet("health", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	addr := fs.String("addr", "127.0.0.1:9090", "health listen address")
-	if err := fs.Parse(args); err != nil {
+// commandHealth asks the readiness endpoint; the image has no shell or curl.
+func commandHealth(arguments []string, standardError io.Writer) int {
+	flags := flag.NewFlagSet("health", flag.ContinueOnError)
+	flags.SetOutput(standardError)
+	address := flags.String("addr", "127.0.0.1:9090", "health listen address")
+	if parseError := flags.Parse(arguments); parseError != nil {
 		return 2
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	requestContext, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+*addr+"/readyz", nil)
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "secretkeeper: invalid address")
+	request, requestError := http.NewRequestWithContext(requestContext, http.MethodGet, "http://"+*address+"/readyz", nil)
+	if requestError != nil {
+		_, _ = fmt.Fprintln(standardError, "secretkeeper: invalid address")
 		return 2
 	}
 	client := &http.Client{Transport: &http.Transport{Proxy: nil}}
-	res, err := client.Do(req)
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "secretkeeper: not reachable")
+	response, responseError := client.Do(request)
+	if responseError != nil {
+		_, _ = fmt.Fprintln(standardError, "secretkeeper: not reachable")
 		return 1
 	}
-	_ = res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		_, _ = fmt.Fprintf(stderr, "secretkeeper: not ready (%d)\n", res.StatusCode)
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		_, _ = fmt.Fprintf(standardError, "secretkeeper: not ready (%d)\n", response.StatusCode)
 		return 1
 	}
 	return 0

@@ -15,136 +15,137 @@ import (
 	"code.shadowhunt.de/open-source/secretkeeper/internal/secret"
 )
 
-func lines(t *testing.T, b *bytes.Buffer) []map[string]any {
-	t.Helper()
-	var out []map[string]any
-	for _, l := range strings.Split(strings.TrimSpace(b.String()), "\n") {
-		if l == "" {
+func lines(test *testing.T, buffer *bytes.Buffer) []map[string]any {
+	test.Helper()
+	var parsed []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(buffer.String()), "\n") {
+		if line == "" {
 			continue
 		}
-		m := map[string]any{}
-		if err := json.Unmarshal([]byte(l), &m); err != nil {
-			t.Fatalf("not JSON: %q", l)
+		fields := map[string]any{}
+		if unmarshalError := json.Unmarshal([]byte(line), &fields); unmarshalError != nil {
+			test.Fatalf("not JSON: %q", line)
 		}
-		out = append(out, m)
+		parsed = append(parsed, fields)
 	}
-	return out
+	return parsed
 }
 
-func TestFields(t *testing.T) {
-	var b bytes.Buffer
-	l := New(&b, Options{Now: func() time.Time { return time.Date(2026, 12, 24, 10, 0, 0, 0, time.FixedZone("x", 3600)) }})
-	if err := l.Log(Access, slog.LevelInfo, "access.forwarded", "forwarded", slog.String("agent", "a")); err != nil {
-		t.Fatal(err)
+func TestFields(test *testing.T) {
+	var buffer bytes.Buffer
+	logger := New(&buffer, Options{Now: func() time.Time { return time.Date(2026, 12, 24, 10, 0, 0, 0, time.FixedZone("x", 3600)) }})
+	if logError := logger.Log(Access, slog.LevelInfo, "access.forwarded", "forwarded", slog.String("agent", "a")); logError != nil {
+		test.Fatal(logError)
 	}
-	m := lines(t, &b)[0]
+	fields := lines(test, &buffer)[0]
 	want := map[string]any{"time": "2026-12-24T09:00:00Z", "level": "info", "class": "access", "event": "access.forwarded", "msg": "forwarded", "agent": "a"}
-	for k, v := range want {
-		if m[k] != v {
-			t.Errorf("%s = %v, want %v", k, m[k], v)
+	for key, value := range want {
+		if fields[key] != value {
+			test.Errorf("%s = %v, want %v", key, fields[key], value)
 		}
 	}
 }
 
-func TestLevels(t *testing.T) {
-	errLvl := slog.LevelError
-	var b bytes.Buffer
-	l := New(&b, Options{Level: &errLvl, ClassLevels: map[Class]slog.Level{Upstream: slog.LevelDebug}})
+func TestLevels(test *testing.T) {
+	errorLevel := slog.LevelError
+	var buffer bytes.Buffer
+	logger := New(&buffer, Options{Level: &errorLevel, ClassLevels: map[Class]slog.Level{Upstream: slog.LevelDebug}})
 	// audit classes ignore a higher global level
-	if !l.Enabled(Access, slog.LevelInfo) || !l.Enabled(Security, slog.LevelWarn) || !l.Enabled(Admin, slog.LevelInfo) {
-		t.Error("audit classes must stay on")
+	if !logger.Enabled(Access, slog.LevelInfo) || !logger.Enabled(Security, slog.LevelWarn) || !logger.Enabled(Admin, slog.LevelInfo) {
+		test.Error("audit classes must stay on")
 	}
-	if l.Enabled(Config, slog.LevelInfo) || l.Enabled(Lifecycle, slog.LevelWarn) {
-		t.Error("global error level not applied")
+	if logger.Enabled(Config, slog.LevelInfo) || logger.Enabled(Lifecycle, slog.LevelWarn) {
+		test.Error("global error level not applied")
 	}
-	if !l.Enabled(Upstream, slog.LevelDebug) {
-		t.Error("class override not applied")
+	if !logger.Enabled(Upstream, slog.LevelDebug) {
+		test.Error("class override not applied")
 	}
-	d := New(&b, Options{})
-	if d.Enabled(Security, slog.LevelInfo) || !d.Enabled(Security, slog.LevelWarn) || d.Enabled(Access, slog.LevelDebug) {
-		t.Error("defaults")
-	}
-}
-
-func TestLevelsFromEnv(t *testing.T) {
-	env := map[string]string{"LOG_LEVEL_UPSTREAM": "debug"}
-	g, c, err := LevelsFromEnvironment(func(k string) string { return env[k] }, "warn")
-	if err != nil || *g != slog.LevelWarn || c[Upstream] != slog.LevelDebug {
-		t.Fatalf("%v %v %v", g, c, err)
-	}
-	env["LOG_LEVEL"] = "loud"
-	if _, _, err := LevelsFromEnvironment(func(k string) string { return env[k] }, ""); err == nil {
-		t.Fatal("bad level accepted")
+	defaultLogger := New(&buffer, Options{})
+	if defaultLogger.Enabled(Security, slog.LevelInfo) || !defaultLogger.Enabled(Security, slog.LevelWarn) || defaultLogger.Enabled(Access, slog.LevelDebug) {
+		test.Error("defaults")
 	}
 }
 
-func TestRedactionPass(t *testing.T) {
+func TestLevelsFromEnvironment(test *testing.T) {
+	environment := map[string]string{"LOG_LEVEL_UPSTREAM": "debug"}
+	lookup := func(key string) string { return environment[key] }
+	global, classes, levelError := LevelsFromEnvironment(lookup, "warn")
+	if levelError != nil || *global != slog.LevelWarn || classes[Upstream] != slog.LevelDebug {
+		test.Fatalf("%v %v %v", global, classes, levelError)
+	}
+	environment["LOG_LEVEL"] = "loud"
+	if _, _, levelError := LevelsFromEnvironment(lookup, ""); levelError == nil {
+		test.Fatal("bad level accepted")
+	}
+}
+
+func TestRedactionPass(test *testing.T) {
 	const canary = "canary-secret-1234"
-	var b bytes.Buffer
-	l := New(&b, Options{})
-	l.SetSecrets(redact.NewSet([]*secret.Value{secret.New("api", []byte(canary))}))
-	_ = l.Log(Upstream, slog.LevelWarn, "upstream.tls_failed", "oops", slog.String("detail", "url?key="+canary))
-	_ = l.Log(Upstream, slog.LevelWarn, "upstream.tls_failed", "oops", slog.String("detail", "token skp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"))
-	out := b.String()
-	if strings.Contains(out, canary) || strings.Contains(out, "skp_AAAA") {
-		t.Fatalf("leak: %s", out)
+	var buffer bytes.Buffer
+	logger := New(&buffer, Options{})
+	logger.SetSecrets(redact.NewSet([]*secret.Value{secret.New("api", []byte(canary))}))
+	_ = logger.Log(Upstream, slog.LevelWarn, "upstream.tls_failed", "oops", slog.String("detail", "url?key="+canary))
+	_ = logger.Log(Upstream, slog.LevelWarn, "upstream.tls_failed", "oops", slog.String("detail", "token skp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"))
+	output := buffer.String()
+	if strings.Contains(output, canary) || strings.Contains(output, "skp_AAAA") {
+		test.Fatalf("leak: %s", output)
 	}
-	ls := lines(t, &b)
-	if len(ls) != 4 || ls[1]["event"] != "security.log_redacted" || ls[1]["level"] != "error" {
-		t.Fatalf("lines: %v", ls)
+	parsed := lines(test, &buffer)
+	if len(parsed) != 4 || parsed[1]["event"] != "security.log_redacted" || parsed[1]["level"] != "error" {
+		test.Fatalf("lines: %v", parsed)
 	}
 	// "skp_" alone or short is not a token
-	b.Reset()
-	_ = l.Log(Upstream, slog.LevelWarn, "x", "prefix skp_ and skp_short")
-	if strings.Contains(b.String(), "REDACTED") {
-		t.Fatal(b.String())
+	buffer.Reset()
+	_ = logger.Log(Upstream, slog.LevelWarn, "x", "prefix skp_ and skp_short")
+	if strings.Contains(buffer.String(), "REDACTED") {
+		test.Fatal(buffer.String())
 	}
 }
 
-type failWriter struct{ fail bool }
+type failingWriter struct{ fail bool }
 
-func (f *failWriter) Write(p []byte) (int, error) {
-	if f.fail {
+func (writer *failingWriter) Write(data []byte) (int, error) {
+	if writer.fail {
 		return 0, errors.New("disk full")
 	}
-	return len(p), nil
+	return len(data), nil
 }
 
-func TestFailClosed(t *testing.T) {
-	w := &failWriter{fail: true}
-	l := New(w, Options{})
-	if err := l.Log(Security, slog.LevelWarn, "x", "y"); !errors.Is(err, ErrorWrite) || l.Healthy() {
-		t.Fatal("write error not reported")
+func TestFailClosed(test *testing.T) {
+	writer := &failingWriter{fail: true}
+	logger := New(writer, Options{})
+	if logError := logger.Log(Security, slog.LevelWarn, "x", "y"); !errors.Is(logError, ErrorWrite) || logger.Healthy() {
+		test.Fatal("write error not reported")
 	}
-	w.fail = false
-	if err := l.Log(Security, slog.LevelWarn, "x", "y"); err != nil || !l.Healthy() {
-		t.Fatal("recovery")
+	writer.fail = false
+	if logError := logger.Log(Security, slog.LevelWarn, "x", "y"); logError != nil || !logger.Healthy() {
+		test.Fatal("recovery")
 	}
 }
 
-func TestSuppression(t *testing.T) {
-	var b bytes.Buffer
+func TestSuppression(test *testing.T) {
+	var buffer bytes.Buffer
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	l := New(&b, Options{Now: func() time.Time { return now }})
+	logger := New(&buffer, Options{Now: func() time.Time { return now }})
 	logged := 0
 	for range 25 {
-		if l.AllowDenial("a|h|no_rule", slog.String("agent", "a")) {
+		if logger.AllowDenial("a|h|no_rule", slog.String("agent", "a")) {
 			logged++
 		}
 	}
 	if logged != suppressLimit {
-		t.Fatalf("logged %d", logged)
+		test.Fatalf("logged %d", logged)
 	}
-	if b.Len() != 0 {
-		t.Fatal("summary too early")
+	if buffer.Len() != 0 {
+		test.Fatal("summary too early")
 	}
 	now = now.Add(time.Minute)
-	l.FlushSuppressed()
-	ls := lines(t, &b)
-	if len(ls) != 1 || ls[0]["event"] != "security.deny_suppressed" || ls[0]["suppressed"] != float64(15) || ls[0]["agent"] != "a" {
-		t.Fatalf("%v", ls)
+	logger.FlushSuppressed()
+	parsed := lines(test, &buffer)
+	if len(parsed) != 1 || parsed[0]["event"] != "security.deny_suppressed" || parsed[0]["suppressed"] != float64(15) || parsed[0]["agent"] != "a" {
+		test.Fatalf("%v", parsed)
 	}
-	if !l.AllowDenial("a|h|no_rule") {
-		t.Fatal("new window should allow")
+	if !logger.AllowDenial("a|h|no_rule") {
+		test.Fatal("new window should allow")
 	}
 }

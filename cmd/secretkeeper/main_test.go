@@ -11,13 +11,13 @@ import (
 	"testing"
 )
 
-func TestRun(t *testing.T) {
-	tests := []struct {
-		name       string
-		args       []string
-		wantCode   int
-		wantStdout string
-		wantStderr string
+func TestRun(test *testing.T) {
+	testCases := []struct {
+		name               string
+		arguments          []string
+		wantExitCode       int
+		wantStandardOutput string
+		wantStandardError  string
 	}{
 		{"version", []string{"version"}, 0, "secretkeeper dev\n", ""},
 		{"version flag", []string{"-version"}, 0, "secretkeeper dev\n", ""},
@@ -26,37 +26,37 @@ func TestRun(t *testing.T) {
 		{"help", []string{"help"}, 0, "usage: secretkeeper", ""},
 		{"bad flag", []string{"check", "-nope"}, 2, "", "flag provided but not defined"},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			if code := run(tt.args, &stdout, &stderr); code != tt.wantCode {
-				t.Errorf("exit code = %d, want %d (stderr %q)", code, tt.wantCode, stderr.String())
+	for _, testCase := range testCases {
+		test.Run(testCase.name, func(test *testing.T) {
+			var standardOutput, standardError bytes.Buffer
+			if exitCode := run(testCase.arguments, &standardOutput, &standardError); exitCode != testCase.wantExitCode {
+				test.Errorf("exit code = %d, want %d (stderr %q)", exitCode, testCase.wantExitCode, standardError.String())
 			}
-			if !strings.Contains(stdout.String(), tt.wantStdout) {
-				t.Errorf("stdout = %q, want %q", stdout.String(), tt.wantStdout)
+			if !strings.Contains(standardOutput.String(), testCase.wantStandardOutput) {
+				test.Errorf("stdout = %q, want %q", standardOutput.String(), testCase.wantStandardOutput)
 			}
-			if !strings.Contains(stderr.String(), tt.wantStderr) {
-				t.Errorf("stderr = %q, want %q", stderr.String(), tt.wantStderr)
+			if !strings.Contains(standardError.String(), testCase.wantStandardError) {
+				test.Errorf("stderr = %q, want %q", standardError.String(), testCase.wantStandardError)
 			}
 		})
 	}
 }
 
-func TestToken(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	if code := run([]string{"token"}, &stdout, &stderr); code != 0 {
-		t.Fatal(stderr.String())
+func TestToken(test *testing.T) {
+	var standardOutput, standardError bytes.Buffer
+	if exitCode := run([]string{"token"}, &standardOutput, &standardError); exitCode != 0 {
+		test.Fatal(standardError.String())
 	}
-	if !regexp.MustCompile(`^token: skp_[A-Za-z0-9_-]{43}\ntoken_sha256: [0-9a-f]{64}\n$`).MatchString(stdout.String()) {
-		t.Fatalf("%q", stdout.String())
+	if !regexp.MustCompile(`^token: skp_[A-Za-z0-9_-]{43}\ntoken_sha256: [0-9a-f]{64}\n$`).MatchString(standardOutput.String()) {
+		test.Fatalf("%q", standardOutput.String())
 	}
 }
 
-func TestCheck(t *testing.T) {
-	dir := t.TempDir()
-	sec := filepath.Join(dir, "s")
-	if err := os.WriteFile(sec, []byte("a-long-secret-value\n"), 0o600); err != nil {
-		t.Fatal(err)
+func TestCheck(test *testing.T) {
+	directory := test.TempDir()
+	secretPath := filepath.Join(directory, "s")
+	if writeError := os.WriteFile(secretPath, []byte("a-long-secret-value\n"), 0o600); writeError != nil {
+		test.Fatal(writeError)
 	}
 	good := `version: 1
 agents:
@@ -70,45 +70,47 @@ services:
     methods: [POST]
     paths: [/v1/messages]
 `
-	p := filepath.Join(dir, "c.yaml")
-	if err := os.WriteFile(p, []byte(good), 0o600); err != nil {
-		t.Fatal(err)
+	configurationPath := filepath.Join(directory, "c.yaml")
+	if writeError := os.WriteFile(configurationPath, []byte(good), 0o600); writeError != nil {
+		test.Fatal(writeError)
 	}
-	var stdout, stderr bytes.Buffer
-	if code := run([]string{"check", "-config", p}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "ok: 1 agents, 1 rules, 1 secrets") {
-		t.Fatalf("%d %q %q", code, stdout.String(), stderr.String())
+	var standardOutput, standardError bytes.Buffer
+	if exitCode := run([]string{"check", "-config", configurationPath}, &standardOutput, &standardError); exitCode != 0 ||
+		!strings.Contains(standardOutput.String(), "ok: 1 agents, 1 rules, 1 secrets") {
+		test.Fatalf("%d %q %q", exitCode, standardOutput.String(), standardError.String())
 	}
-	if err := os.WriteFile(p, []byte(strings.Replace(good, "methods:", "metods:", 1)), 0o600); err != nil {
-		t.Fatal(err)
+	if writeError := os.WriteFile(configurationPath, []byte(strings.Replace(good, "methods:", "metods:", 1)), 0o600); writeError != nil {
+		test.Fatal(writeError)
 	}
-	stdout.Reset()
-	stderr.Reset()
-	if code := run([]string{"check", "-config", p}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "metods") {
-		t.Fatalf("%d %q", code, stderr.String())
+	standardOutput.Reset()
+	standardError.Reset()
+	if exitCode := run([]string{"check", "-config", configurationPath}, &standardOutput, &standardError); exitCode != 1 ||
+		!strings.Contains(standardError.String(), "metods") {
+		test.Fatalf("%d %q", exitCode, standardError.String())
 	}
-	if strings.Contains(stderr.String()+stdout.String(), "a-long-secret-value") {
-		t.Fatal("secret printed")
-	}
-}
-
-func TestFingerprint(t *testing.T) {
-	dir := t.TempDir()
-	f := filepath.Join(dir, "x")
-	_ = os.WriteFile(f, []byte("1"), 0o600)
-	a := fingerprint([]string{f})
-	_ = os.WriteFile(f, []byte("2"), 0o600)
-	if fingerprint([]string{f}) == a {
-		t.Fatal("change not detected")
-	}
-	_ = os.Remove(f)
-	if fingerprint([]string{f}) == a {
-		t.Fatal("removal not detected")
+	if strings.Contains(standardError.String()+standardOutput.String(), "a-long-secret-value") {
+		test.Fatal("secret printed")
 	}
 }
 
-func TestHealth(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	if code := run([]string{"health", "-addr", "127.0.0.1:1"}, &stdout, &stderr); code != 1 {
-		t.Fatalf("unreachable: %d %q", code, stderr.String())
+func TestFingerprint(test *testing.T) {
+	directory := test.TempDir()
+	file := filepath.Join(directory, "x")
+	_ = os.WriteFile(file, []byte("1"), 0o600)
+	original := fingerprint([]string{file})
+	_ = os.WriteFile(file, []byte("2"), 0o600)
+	if fingerprint([]string{file}) == original {
+		test.Fatal("change not detected")
+	}
+	_ = os.Remove(file)
+	if fingerprint([]string{file}) == original {
+		test.Fatal("removal not detected")
+	}
+}
+
+func TestHealth(test *testing.T) {
+	var standardOutput, standardError bytes.Buffer
+	if exitCode := run([]string{"health", "-addr", "127.0.0.1:1"}, &standardOutput, &standardError); exitCode != 1 {
+		test.Fatalf("unreachable: %d %q", exitCode, standardError.String())
 	}
 }
