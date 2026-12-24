@@ -55,8 +55,8 @@ func (r *Registry) Add(name string, v float64, labels ...string) {
 	}
 }
 
-// Inc adds one.
-func (r *Registry) Inc(name string, labels ...string) { r.Add(name, 1, labels...) }
+// Increment adds one.
+func (r *Registry) Increment(name string, labels ...string) { r.Add(name, 1, labels...) }
 
 // WriteTo writes all metrics, sorted.
 func (r *Registry) WriteTo(w io.Writer) (int64, error) {

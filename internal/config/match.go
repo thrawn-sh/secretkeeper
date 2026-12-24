@@ -20,7 +20,7 @@ type Request struct {
 type Match struct {
 	Rule   *Rule
 	Grant  *Grant // nil for git
-	GitOp  gitproto.Op
+	GitOp  gitproto.Operation
 	Prefix string // the matched path or repo pattern, for log_path: prefix
 }
 
@@ -37,7 +37,7 @@ const (
 func (c *Config) Match(req Request) (*Match, string) {
 	op, repo := gitproto.Classify(req.Method, req.Target.Segments, req.Target.RawQuery)
 	var best *Match
-	var bestSpec Spec
+	var bestSpec Specificity
 	tie := false
 	for _, r := range c.Rules {
 		if !r.AllowsAgent(req.Agent) {
@@ -51,7 +51,7 @@ func (c *Config) Match(req Request) (*Match, string) {
 		if !ok {
 			continue
 		}
-		spec := Spec{hostSpec[0], hostSpec[1], pathSpec[0], pathSpec[1], pathSpec[2]}
+		spec := Specificity{hostSpec[0], hostSpec[1], pathSpec[0], pathSpec[1], pathSpec[2]}
 		switch {
 		case best == nil || spec.Compare(bestSpec) > 0:
 			best, bestSpec, tie = m, spec, false
@@ -83,7 +83,7 @@ func (r *Rule) matchTarget(t target.Target) ([2]int, bool) {
 	return best, found
 }
 
-func (r *Rule) matchGrant(method string, segs []string, op gitproto.Op, repo []string) (*Match, [3]int, bool) {
+func (r *Rule) matchGrant(method string, segs []string, op gitproto.Operation, repo []string) (*Match, [3]int, bool) {
 	if op != gitproto.None {
 		g := r.Git
 		if g == nil {

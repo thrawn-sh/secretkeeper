@@ -56,12 +56,12 @@ func TestLoad(t *testing.T) {
 		{"plain", "abc123def", "abc123def", nil},
 		{"lf", "abc123def\n", "abc123def", nil},
 		{"crlf", "abc123def\r\n", "abc123def", nil},
-		{"empty", "", "", ErrEmpty},
-		{"only-newline", "\n", "", ErrEmpty},
-		{"inner-lf", "abc\ndef", "", ErrControl},
-		{"two-lf", "abc\n\n", "", ErrControl},
-		{"nul", "abc\x00def", "", ErrControl},
-		{"too-large", strings.Repeat("a", MaxSize+1), "", ErrTooLarge},
+		{"empty", "", "", ErrorEmpty},
+		{"only-newline", "\n", "", ErrorEmpty},
+		{"inner-lf", "abc\ndef", "", ErrorControlCharacter},
+		{"two-lf", "abc\n\n", "", ErrorControlCharacter},
+		{"nul", "abc\x00def", "", ErrorControlCharacter},
+		{"too-large", strings.Repeat("a", MaxSize+1), "", ErrorTooLarge},
 		{"max", strings.Repeat("a", MaxSize), strings.Repeat("a", MaxSize), nil},
 	}
 	for _, tt := range tests {

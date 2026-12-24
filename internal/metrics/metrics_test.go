@@ -9,10 +9,10 @@ import (
 
 func TestWrite(t *testing.T) {
 	r := New()
-	r.Inc("secretkeeper_denied_total", "reason", "no_rule")
-	r.Inc("secretkeeper_denied_total", "reason", "no_rule")
-	r.Inc("secretkeeper_denied_total", "reason", "auth_missing")
-	r.Inc("unknown_metric")
+	r.Increment("secretkeeper_denied_total", "reason", "no_rule")
+	r.Increment("secretkeeper_denied_total", "reason", "no_rule")
+	r.Increment("secretkeeper_denied_total", "reason", "auth_missing")
+	r.Increment("unknown_metric")
 	r.Streams.Add(2)
 	var sb strings.Builder
 	_, _ = r.WriteTo(&sb)

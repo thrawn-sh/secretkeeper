@@ -34,13 +34,13 @@ var profile = idna.New(
 
 // Errors of Normalize and Parse.
 var (
-	ErrEmpty    = errors.New("empty host")
-	ErrInvalid  = errors.New("invalid host name")
-	ErrIP       = errors.New("non-canonical IP address")
-	ErrWildcard = errors.New("wildcard only allowed as the whole first label (\"*.\" or \"**.\")")
-	ErrBare     = errors.New("wildcard without a domain")
-	ErrSuffix   = errors.New("wildcard directly above a public suffix")
-	ErrWildIP   = errors.New("wildcard with an IP address")
+	ErrorEmpty            = errors.New("empty host")
+	ErrorInvalid          = errors.New("invalid host name")
+	ErrorNonCanonicalIP   = errors.New("non-canonical IP address")
+	ErrorWildcardPosition = errors.New("wildcard only allowed as the whole first label (\"*.\" or \"**.\")")
+	ErrorBareWildcard     = errors.New("wildcard without a domain")
+	ErrorPublicSuffix     = errors.New("wildcard directly above a public suffix")
+	ErrorWildcardIP       = errors.New("wildcard with an IP address")
 )
 
 // Normalize returns the canonical form of a host: lower case, punycode,
@@ -49,50 +49,50 @@ var (
 // rejected, because resolvers interpret them inconsistently.
 func Normalize(host string) (string, error) {
 	if host == "" {
-		return "", ErrEmpty
+		return "", ErrorEmpty
 	}
 	if strings.HasPrefix(host, "[") {
 		if !strings.HasSuffix(host, "]") {
-			return "", ErrInvalid
+			return "", ErrorInvalid
 		}
 		a, err := netip.ParseAddr(host[1 : len(host)-1])
 		if err != nil || !a.Is6() || a.Zone() != "" || a.Is4In6() {
-			return "", ErrIP
+			return "", ErrorNonCanonicalIP
 		}
 		return "[" + a.String() + "]", nil
 	}
 	h := strings.TrimSuffix(host, ".")
 	if h == "" || strings.HasSuffix(h, ".") {
-		return "", ErrInvalid
+		return "", ErrorInvalid
 	}
 	if a, err := netip.ParseAddr(h); err == nil {
 		if !a.Is4() || a.String() != h {
-			return "", ErrIP
+			return "", ErrorNonCanonicalIP
 		}
 		return h, nil
 	}
 	for _, r := range h {
 		if r < 0x80 && !ldh(r) {
-			return "", ErrInvalid
+			return "", ErrorInvalid
 		}
 	}
 	ascii, err := profile.ToASCII(h)
 	if err != nil {
-		return "", ErrInvalid
+		return "", ErrorInvalid
 	}
 	ascii = strings.ToLower(ascii)
 	if len(ascii) > 253 {
-		return "", ErrInvalid
+		return "", ErrorInvalid
 	}
 	labels := strings.Split(ascii, ".")
 	for _, l := range labels {
 		if len(l) == 0 || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
-			return "", ErrInvalid
+			return "", ErrorInvalid
 		}
 	}
 	last := labels[len(labels)-1]
 	if allDigits(last) || strings.HasPrefix(last, "0x") {
-		return "", ErrIP
+		return "", ErrorNonCanonicalIP
 	}
 	return ascii, nil
 }
@@ -124,7 +124,7 @@ func Parse(s string) (Pattern, error) {
 	rest := s
 	switch {
 	case s == "*" || s == "**":
-		return Pattern{}, ErrBare
+		return Pattern{}, ErrorBareWildcard
 	case strings.HasPrefix(s, "**."):
 		kind, rest = Many, s[3:]
 	case strings.HasPrefix(s, "*."):
@@ -133,7 +133,7 @@ func Parse(s string) (Pattern, error) {
 		kind = Exact
 	}
 	if strings.Contains(rest, "*") {
-		return Pattern{}, ErrWildcard
+		return Pattern{}, ErrorWildcardPosition
 	}
 	domain, err := Normalize(rest)
 	if err != nil {
@@ -141,10 +141,10 @@ func Parse(s string) (Pattern, error) {
 	}
 	if kind != Exact {
 		if IsIP(domain) {
-			return Pattern{}, ErrWildIP
+			return Pattern{}, ErrorWildcardIP
 		}
 		if ps, _ := publicsuffix.PublicSuffix(domain); ps == domain {
-			return Pattern{}, ErrSuffix
+			return Pattern{}, ErrorPublicSuffix
 		}
 	}
 	return Pattern{kind: kind, domain: domain}, nil

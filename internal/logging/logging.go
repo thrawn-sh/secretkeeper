@@ -79,9 +79,9 @@ type Options struct {
 	Now func() time.Time
 }
 
-// LevelsFromEnv reads LOG_LEVEL and LOG_LEVEL_<CLASS>. fileLevel is the
+// LevelsFromEnvironment reads LOG_LEVEL and LOG_LEVEL_<CLASS>. fileLevel is the
 // level from the configuration file, used when LOG_LEVEL is unset.
-func LevelsFromEnv(getenv func(string) string, fileLevel string) (*slog.Level, map[Class]slog.Level, error) {
+func LevelsFromEnvironment(getenv func(string) string, fileLevel string) (*slog.Level, map[Class]slog.Level, error) {
 	var global *slog.Level
 	s := getenv("LOG_LEVEL")
 	if s == "" {
@@ -171,8 +171,8 @@ func (l *Logger) Enabled(c Class, level slog.Level) bool { return level >= l.lev
 // forward while it is false (fail-closed).
 func (l *Logger) Healthy() bool { return !l.failed.Load() }
 
-// ErrWrite is returned when a line could not be written.
-var ErrWrite = errors.New("log write failed")
+// ErrorWrite is returned when a line could not be written.
+var ErrorWrite = errors.New("log write failed")
 
 // Log writes one line if the class and level are enabled.
 func (l *Logger) Log(c Class, level slog.Level, event, msg string, attrs ...slog.Attr) error {
@@ -192,14 +192,14 @@ func (l *Logger) write(c Class, level slog.Level, event, msg string, attrs []slo
 	rec.AddAttrs(attrs...)
 	if err := l.handler.Handle(context.Background(), rec); err != nil {
 		l.failed.Store(true)
-		return ErrWrite
+		return ErrorWrite
 	}
 	line := l.buf.Bytes()
 	line, hits := l.redactLine(line)
 	_, err := l.out.Write(line)
 	l.failed.Store(err != nil)
 	if err != nil {
-		return ErrWrite
+		return ErrorWrite
 	}
 	if hits > 0 && event != "security.log_redacted" {
 		// A hit is a bug in the code that built the line.

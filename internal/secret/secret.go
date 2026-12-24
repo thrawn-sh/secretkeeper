@@ -43,8 +43,8 @@ func (v *Value) Name() string {
 	return v.name
 }
 
-// Len returns the length of the value; it is used for warnings only.
-func (v *Value) Len() int {
+// Length returns the length of the value; it is used for warnings only.
+func (v *Value) Length() int {
 	if v == nil {
 		return 0
 	}
@@ -89,9 +89,9 @@ func (v *Value) LogValue() slog.Value { return slog.StringValue(v.redacted()) }
 
 // Errors returned by Load. They never contain the value.
 var (
-	ErrTooLarge = errors.New("secret file larger than 64 KiB")
-	ErrEmpty    = errors.New("secret file is empty")
-	ErrControl  = errors.New("secret contains CR, LF or NUL")
+	ErrorTooLarge         = errors.New("secret file larger than 64 KiB")
+	ErrorEmpty            = errors.New("secret file is empty")
+	ErrorControlCharacter = errors.New("secret contains CR, LF or NUL")
 )
 
 // Load reads a secret file (symlinks are followed, as podman secrets are
@@ -113,7 +113,7 @@ func Load(name, path string) (*Value, error) {
 	}
 	defer clear(data)
 	if len(data) > MaxSize {
-		return nil, fmt.Errorf("secret %q: %w", name, ErrTooLarge)
+		return nil, fmt.Errorf("secret %q: %w", name, ErrorTooLarge)
 	}
 	return parse(name, data)
 }
@@ -122,10 +122,10 @@ func parse(name string, data []byte) (*Value, error) {
 	data = bytes.TrimSuffix(data, []byte("\n"))
 	data = bytes.TrimSuffix(data, []byte("\r"))
 	if len(data) == 0 {
-		return nil, fmt.Errorf("secret %q: %w", name, ErrEmpty)
+		return nil, fmt.Errorf("secret %q: %w", name, ErrorEmpty)
 	}
 	if bytes.ContainsAny(data, "\r\n\x00") {
-		return nil, fmt.Errorf("secret %q: %w", name, ErrControl)
+		return nil, fmt.Errorf("secret %q: %w", name, ErrorControlCharacter)
 	}
 	return New(name, data), nil
 }

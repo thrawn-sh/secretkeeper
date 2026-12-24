@@ -68,12 +68,12 @@ func TestLevels(t *testing.T) {
 
 func TestLevelsFromEnv(t *testing.T) {
 	env := map[string]string{"LOG_LEVEL_UPSTREAM": "debug"}
-	g, c, err := LevelsFromEnv(func(k string) string { return env[k] }, "warn")
+	g, c, err := LevelsFromEnvironment(func(k string) string { return env[k] }, "warn")
 	if err != nil || *g != slog.LevelWarn || c[Upstream] != slog.LevelDebug {
 		t.Fatalf("%v %v %v", g, c, err)
 	}
 	env["LOG_LEVEL"] = "loud"
-	if _, _, err := LevelsFromEnv(func(k string) string { return env[k] }, ""); err == nil {
+	if _, _, err := LevelsFromEnvironment(func(k string) string { return env[k] }, ""); err == nil {
 		t.Fatal("bad level accepted")
 	}
 }
@@ -113,7 +113,7 @@ func (f *failWriter) Write(p []byte) (int, error) {
 func TestFailClosed(t *testing.T) {
 	w := &failWriter{fail: true}
 	l := New(w, Options{})
-	if err := l.Log(Security, slog.LevelWarn, "x", "y"); !errors.Is(err, ErrWrite) || l.Healthy() {
+	if err := l.Log(Security, slog.LevelWarn, "x", "y"); !errors.Is(err, ErrorWrite) || l.Healthy() {
 		t.Fatal("write error not reported")
 	}
 	w.fail = false

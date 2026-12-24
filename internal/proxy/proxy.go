@@ -247,7 +247,7 @@ func (j *joinedBody) Close() error { return j.closer.Close() }
 // answers with a generic JSON error.
 func (s *Server) deny(w http.ResponseWriter, info *reqInfo, status int, event, reason, detail string, extra ...slog.Attr) {
 	info.denied = true
-	s.metrics.Inc("secretkeeper_denied_total", "reason", reason)
+	s.metrics.Increment("secretkeeper_denied_total", "reason", reason)
 	key := info.agent + "|" + info.tg.Authority() + "|" + reason
 	if s.log.AllowDenial(key, slog.String("agent", info.agent), slog.String("reason", reason)) {
 		attrs := append(info.attrs(), slog.String("reason", reason), slog.String("detail", detail))
@@ -310,7 +310,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, st *state, rs *
 			}
 			return
 		}
-		s.metrics.Inc("secretkeeper_requests_total", "agent", info.agent, "rule", info.rule, "status", strconv.Itoa(status))
+		s.metrics.Increment("secretkeeper_requests_total", "agent", info.agent, "rule", info.rule, "status", strconv.Itoa(status))
 		_ = s.log.Log(logging.Access, slog.LevelInfo, "access.forwarded", "request forwarded", append(info.attrs(),
 			slog.Int("status", status),
 			slog.Int64("bytes_in", info.bytesIn.n),

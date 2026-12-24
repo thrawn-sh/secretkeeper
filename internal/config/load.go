@@ -450,7 +450,7 @@ func (l *loader) loadSecret(where, name, p string, into map[string]*secret.Value
 		l.errorf(where, "%v", err)
 		return
 	}
-	if v.Len() < secret.ShortLen {
+	if v.Length() < secret.ShortLen {
 		l.warnf(where, "secret %s is shorter than %d bytes; redaction may mask unrelated text", name, secret.ShortLen)
 	}
 	into[key] = v
@@ -838,7 +838,7 @@ func parsePathPattern(s string) (PathPattern, error) {
 		case hasCtl(d):
 			return PathPattern{}, errors.New("control character")
 		}
-		pp.Segs = append(pp.Segs, d)
+		pp.Segments = append(pp.Segments, d)
 	}
 	return pp, nil
 }
@@ -861,7 +861,7 @@ func parseRepoPattern(s string) (RepoPattern, error) {
 			return RepoPattern{}, errors.New("\"*\" only as a whole segment")
 		}
 	}
-	rp.Segs = segs
+	rp.Segments = segs
 	return rp, nil
 }
 
@@ -924,7 +924,7 @@ func grantsOverlap(a, b *Rule) string {
 	if a.Git != nil && b.Git != nil {
 		for _, ra := range a.Git.Repos {
 			for _, rb := range b.Git.Repos {
-				if strings.Join(ra.Segs, "/") == strings.Join(rb.Segs, "/") {
+				if strings.Join(ra.Segments, "/") == strings.Join(rb.Segments, "/") {
 					return "git repos " + ra.Text
 				}
 			}

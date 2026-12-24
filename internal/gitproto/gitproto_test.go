@@ -16,7 +16,7 @@ func TestClassify(t *testing.T) {
 	seg := func(p string) []string { return strings.Split(strings.TrimPrefix(p, "/"), "/") }
 	tests := []struct {
 		method, path, query string
-		op                  Op
+		op                  Operation
 		repo                string
 	}{
 		{"GET", "/org/repo.git/info/refs", "service=git-upload-pack", InfoRefsUpload, "org/repo"},
@@ -56,8 +56,8 @@ func TestReadCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []RefUpdate{
-		{Old: zero, New: oidA, Ref: "refs/heads/agent/x"},
-		{Old: oidA, New: zero, Ref: "refs/heads/agent/old"},
+		{OldObjectID: zero, NewObjectID: oidA, Ref: "refs/heads/agent/x"},
+		{OldObjectID: oidA, NewObjectID: zero, Ref: "refs/heads/agent/old"},
 	}
 	if !reflect.DeepEqual(updates, want) {
 		t.Fatalf("got %+v", updates)
@@ -86,13 +86,13 @@ func TestReadCommandsErrors(t *testing.T) {
 		body string
 		err  error
 	}{
-		{"", ErrMalformed},
-		{"zzzz", ErrMalformed},
-		{"0003", ErrMalformed},
-		{pkt("garbage\n") + "0000", ErrMalformed},
-		{pkt(zero + " " + oidB + "\n"), ErrMalformed},
-		{pkt("push-cert\x00caps\n") + "0000", ErrUnsupported},
-		{pkt(zero+" "+oidA+" refs/heads/x\n") + strings.Repeat(pkt(strings.Repeat("s", 60000)), 20), ErrMalformed},
+		{"", ErrorMalformed},
+		{"zzzz", ErrorMalformed},
+		{"0003", ErrorMalformed},
+		{pkt("garbage\n") + "0000", ErrorMalformed},
+		{pkt(zero + " " + oidB + "\n"), ErrorMalformed},
+		{pkt("push-cert\x00caps\n") + "0000", ErrorUnsupported},
+		{pkt(zero+" "+oidA+" refs/heads/x\n") + strings.Repeat(pkt(strings.Repeat("s", 60000)), 20), ErrorMalformed},
 	}
 	for i, tt := range tests {
 		if _, _, err := ReadCommands(strings.NewReader(tt.body)); !errors.Is(err, tt.err) {
@@ -100,7 +100,7 @@ func TestReadCommandsErrors(t *testing.T) {
 		}
 	}
 	big := bytes.Repeat([]byte(pkt("shallow "+oidA+"\n")), MaxCommands/50)
-	if _, _, err := ReadCommands(bytes.NewReader(big)); !errors.Is(err, ErrTooLarge) && !errors.Is(err, ErrMalformed) {
+	if _, _, err := ReadCommands(bytes.NewReader(big)); !errors.Is(err, ErrorTooLarge) && !errors.Is(err, ErrorMalformed) {
 		t.Errorf("big: %v", err)
 	}
 }

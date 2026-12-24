@@ -92,7 +92,7 @@ func (s *Server) serveConnect(w http.ResponseWriter, r *http.Request, st *state,
 	}()
 	wg.Wait()
 
-	s.metrics.Inc("secretkeeper_tunnels_total", "agent", info.agent)
+	s.metrics.Increment("secretkeeper_tunnels_total", "agent", info.agent)
 	_ = s.log.Log(logging.Access, slog.LevelInfo, "access.tunneled", "tunnel closed", append(info.attrs(),
 		slog.Int("status", http.StatusOK),
 		slog.Int64("bytes_in", in), slog.Int64("bytes_out", out),

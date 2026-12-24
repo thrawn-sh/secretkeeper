@@ -215,7 +215,7 @@ loop:
 }
 
 func newLogger(cfg *config.Config, out io.Writer) (*logging.Logger, error) {
-	global, classes, err := logging.LevelsFromEnv(os.Getenv, cfg.Log.Level)
+	global, classes, err := logging.LevelsFromEnvironment(os.Getenv, cfg.Log.Level)
 	if err != nil {
 		return nil, err
 	}
@@ -261,7 +261,7 @@ func (r *reloader) reload(trigger string) {
 		if errors.As(err, &ce) {
 			problems = ce.Problems
 		}
-		r.metrics.Inc("secretkeeper_config_reloads_total", "result", "rejected")
+		r.metrics.Increment("secretkeeper_config_reloads_total", "result", "rejected")
 		_ = r.log.Log(logging.Config, slog.LevelWarn, "config.rejected", "new configuration rejected, previous one stays active",
 			slog.String("trigger", trigger), slog.Any("problems", problems))
 		return
@@ -269,7 +269,7 @@ func (r *reloader) reload(trigger string) {
 	r.srv.Apply(cfg)
 	r.current = cfg
 	r.sum = fingerprint(cfg.Files)
-	r.metrics.Inc("secretkeeper_config_reloads_total", "result", "loaded")
+	r.metrics.Increment("secretkeeper_config_reloads_total", "result", "loaded")
 	logLoaded(r.log, cfg, trigger)
 }
 

@@ -185,21 +185,21 @@ func (g Grant) AllowsMethod(m string) bool { return g.AnyMethod || slices.Contai
 
 // PathPattern is a parsed path pattern.
 type PathPattern struct {
-	Text   string
-	Segs   []string // decoded; "*" matches one non-empty segment
-	Prefix bool     // trailing "/": matches deeper paths
+	Text     string
+	Segments []string // decoded; "*" matches one non-empty segment
+	Prefix   bool     // trailing "/": matches deeper paths
 }
 
 // Match matches decoded request segments.
 func (p PathPattern) Match(segs []string) bool {
 	if p.Prefix {
-		if len(segs) <= len(p.Segs) {
+		if len(segs) <= len(p.Segments) {
 			return false
 		}
-	} else if len(segs) != len(p.Segs) {
+	} else if len(segs) != len(p.Segments) {
 		return false
 	}
-	for i, ps := range p.Segs {
+	for i, ps := range p.Segments {
 		if ps == "*" {
 			if segs[i] == "" {
 				return false
@@ -211,14 +211,14 @@ func (p PathPattern) Match(segs []string) bool {
 	return true
 }
 
-// Spec is a specificity tuple; compare with Compare.
-type Spec [5]int
+// Specificity is a specificity tuple; compare with Compare.
+type Specificity [5]int
 
 // Compare returns -1, 0 or 1.
-func (s Spec) Compare(o Spec) int { return slices.Compare(s[:], o[:]) }
+func (s Specificity) Compare(o Specificity) int { return slices.Compare(s[:], o[:]) }
 
 func (p PathPattern) spec() (segs, literals, exact int) {
-	for _, s := range p.Segs {
+	for _, s := range p.Segments {
 		if s != "*" {
 			literals++
 		}
@@ -226,7 +226,7 @@ func (p PathPattern) spec() (segs, literals, exact int) {
 	if !p.Prefix {
 		exact = 1
 	}
-	return len(p.Segs), literals, exact
+	return len(p.Segments), literals, exact
 }
 
 // Git holds smart-HTTP permissions.
@@ -238,16 +238,16 @@ type Git struct {
 
 // RepoPattern is a repository pattern ("org/*").
 type RepoPattern struct {
-	Text string
-	Segs []string
+	Text     string
+	Segments []string
 }
 
 // Match matches repository segments (".git" already removed).
 func (r RepoPattern) Match(segs []string) bool {
-	if len(segs) != len(r.Segs) {
+	if len(segs) != len(r.Segments) {
 		return false
 	}
-	for i, ps := range r.Segs {
+	for i, ps := range r.Segments {
 		if ps == "*" {
 			if segs[i] == "" {
 				return false
@@ -260,12 +260,12 @@ func (r RepoPattern) Match(segs []string) bool {
 }
 
 func (r RepoPattern) spec() (segs, literals int) {
-	for _, s := range r.Segs {
+	for _, s := range r.Segments {
 		if s != "*" {
 			literals++
 		}
 	}
-	return len(r.Segs), literals
+	return len(r.Segments), literals
 }
 
 // ServiceHost reports whether any rule targets the host (any port, any
