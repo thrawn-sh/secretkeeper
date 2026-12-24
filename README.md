@@ -117,6 +117,12 @@ Never into request bodies or websocket frames: on hosts where the agent writes c
 - Informational responses (`100`, `103`) are not passed on; their headers would bypass the masking. WebSocket frames after `101` are not scanned.
 - The proxy never follows redirects itself.
 
+## Limits: what the upstream can leak
+secretkeeper itself never puts a secret anywhere but the configured header, query parameter, subprotocol or basic auth: `{secret}` is only expanded in the configuration, never in what the agent sends, and the request is re-framed upstream (conflicting `Content-Length`/`Transfer-Encoding` are refused), so request smuggling cannot make the upstream swallow an injected header into a body. Both are covered by tests. The upstream service can still hand a secret back indirectly:
+- **Stored requests.** A service that stores headers or full URLs where the agent can read them later (webhook or request logs, error reports, request inspectors) stores the secret. Query injection is the most exposed: URLs end up in logs, pagination links and error messages, and some frameworks merge query parameters into form bodies. Prefer header injection.
+- **Unmasked read-back.** Masking covers text responses and the listed encodings, not binary content types, WebSocket frames or other transformations (split, archived, encrypted). If a service stores the secret, the agent can usually fetch it in such a form.
+- **New credentials.** With the injected secret the agent can create or rotate credentials (for example GitLab `POST /personal_access_tokens/self/rotate`, deploy keys, OAuth applications). The new value is unknown to secretkeeper and reaches the agent unmasked. Never allow token or key management paths, and issue tokens without those permissions.
+
 ## Clients
 ```bash
 # Claude Code
