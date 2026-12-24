@@ -112,10 +112,9 @@ func LevelsFromEnvironment(lookupEnvironment func(string) string, fileLevel stri
 
 // Logger writes log lines. It is safe for concurrent use.
 type Logger struct {
-	mutex      sync.Mutex
+	writeMutex sync.Mutex // held only while a finished line is written
 	output     io.Writer
-	lineBuffer bytes.Buffer
-	handler    slog.Handler
+	text       bool                 // text instead of JSON
 	levels     map[Class]slog.Level // fixed after New, lookup only
 	now        func() time.Time
 	secrets    *redact.Set // fixed after New
@@ -125,7 +124,7 @@ type Logger struct {
 
 // New returns a Logger writing to output.
 func New(output io.Writer, options Options) *Logger {
-	logger := &Logger{output: output, levels: map[Class]slog.Level{}, now: options.Now, secrets: options.Secrets}
+	logger := &Logger{output: output, text: options.Text, levels: map[Class]slog.Level{}, now: options.Now, secrets: options.Secrets}
 	if logger.now == nil {
 		logger.now = time.Now
 	}
@@ -142,14 +141,18 @@ func New(output io.Writer, options Options) *Logger {
 		}
 		logger.levels[class] = level
 	}
-	handlerOptions := &slog.HandlerOptions{Level: slog.LevelDebug, ReplaceAttr: replaceAttribute}
-	if options.Text {
-		logger.handler = slog.NewTextHandler(&logger.lineBuffer, handlerOptions)
-	} else {
-		logger.handler = slog.NewJSONHandler(&logger.lineBuffer, handlerOptions)
-	}
 	logger.suppressor.counts = map[string]*suppressorEntry{}
 	return logger
+}
+
+// newHandler returns a handler that formats into lineBuffer. Handlers are
+// cheap; one per line keeps formatting outside any lock.
+func (logger *Logger) newHandler(lineBuffer *bytes.Buffer) slog.Handler {
+	handlerOptions := &slog.HandlerOptions{Level: slog.LevelDebug, ReplaceAttr: replaceAttribute}
+	if logger.text {
+		return slog.NewTextHandler(lineBuffer, handlerOptions)
+	}
+	return slog.NewJSONHandler(lineBuffer, handlerOptions)
 }
 
 func replaceAttribute(groups []string, attribute slog.Attr) slog.Attr {
@@ -179,25 +182,25 @@ func (logger *Logger) Log(class Class, level slog.Level, event, message string, 
 	if !logger.Enabled(class, level) {
 		return nil
 	}
-	logger.mutex.Lock()
-	defer logger.mutex.Unlock()
 	return logger.write(class, level, event, message, attributes)
 }
 
-// write formats, redacts and writes a line; logger.mutex must be held.
+// write formats and redacts a line in its own buffer, without a lock, and
+// then writes it in one call under writeMutex, so lines never interleave.
 func (logger *Logger) write(class Class, level slog.Level, event, message string, attributes []slog.Attr) error {
-	logger.lineBuffer.Reset()
+	var lineBuffer bytes.Buffer
 	record := slog.NewRecord(logger.now(), level, message, 0)
 	record.AddAttrs(slog.String("class", string(class)), slog.String("event", event))
 	record.AddAttrs(attributes...)
-	if handleError := logger.handler.Handle(context.Background(), record); handleError != nil {
+	if handleError := logger.newHandler(&lineBuffer).Handle(context.Background(), record); handleError != nil {
 		logger.failed.Store(true)
 		return ErrorWrite
 	}
-	line := logger.lineBuffer.Bytes()
-	line, hits := logger.redactLine(line)
+	line, hits := logger.redactLine(lineBuffer.Bytes())
+	logger.writeMutex.Lock()
 	_, writeError := logger.output.Write(line)
 	logger.failed.Store(writeError != nil)
+	logger.writeMutex.Unlock()
 	if writeError != nil {
 		return ErrorWrite
 	}

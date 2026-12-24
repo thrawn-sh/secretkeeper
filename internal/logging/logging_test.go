@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -146,5 +147,36 @@ func TestSuppression(test *testing.T) {
 	}
 	if !logger.AllowDenial("a|h|no_rule") {
 		test.Fatal("new window should allow")
+	}
+}
+
+func TestConcurrentLinesStayWhole(test *testing.T) {
+	const canary = "concurrent-canary-secret"
+	var buffer bytes.Buffer
+	logger := New(&buffer, Options{Secrets: redact.NewSet([]*secret.Value{secret.New("api", []byte(canary))})})
+	long := strings.Repeat("x", 8<<10) // larger than an atomic pipe write
+	var waitGroup sync.WaitGroup
+	for index := range 50 {
+		waitGroup.Go(func() {
+			detail := long
+			if index%10 == 0 {
+				detail += canary
+			}
+			_ = logger.Log(Upstream, slog.LevelWarn, "upstream.timeout", "slow", slog.String("detail", detail))
+		})
+	}
+	waitGroup.Wait()
+	if strings.Contains(buffer.String(), canary) {
+		test.Fatal("secret in log")
+	}
+	parsed := lines(test, &buffer) // fails on any interleaved line
+	redactedLines := 0
+	for _, line := range parsed {
+		if line["event"] == "security.log_redacted" {
+			redactedLines++
+		}
+	}
+	if len(parsed) != 55 || redactedLines != 5 {
+		test.Fatalf("%d lines, %d redaction notices", len(parsed), redactedLines)
 	}
 }
