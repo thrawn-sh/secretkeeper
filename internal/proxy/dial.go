@@ -35,6 +35,7 @@ var blockedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("100::/64"),
 	netip.MustParsePrefix("2001::/32"),
 	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("::/96"), // IPv4-compatible (deprecated)
 	netip.MustParsePrefix("2002::/16"),
 	netip.MustParsePrefix("fec0::/10"),
 }
@@ -78,6 +79,15 @@ func control(allowed []netip.Prefix, localAddresses []netip.Addr) func(string, s
 			return &SSRFError{}
 		}
 		resolved := addressAndPort.Addr().Unmap()
+		// The proxy's own addresses come first: a broad private_cidrs
+		// entry must not open the proxy itself (health port) to a rule.
+		// Loopback is excluded here; it is blocked below unless a rule
+		// names it explicitly.
+		for _, ownAddress := range localAddresses {
+			if ownAddress == resolved && !resolved.IsLoopback() {
+				return &SSRFError{}
+			}
+		}
 		for _, prefix := range allowed {
 			if prefix.Contains(resolved) {
 				return nil
@@ -85,11 +95,6 @@ func control(allowed []netip.Prefix, localAddresses []netip.Addr) func(string, s
 		}
 		if Blocked(resolved) {
 			return &SSRFError{}
-		}
-		for _, ownAddress := range localAddresses {
-			if ownAddress == resolved {
-				return &SSRFError{}
-			}
 		}
 		return nil
 	}

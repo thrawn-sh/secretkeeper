@@ -77,9 +77,14 @@ func TestStripTokens(test *testing.T) {
 	header := http.Header{
 		"Authorization": {"Bearer " + token},
 		"X-Api-Key":     {"keep-me", token},
+		"X-Forwarded":   {"for=agent; token=" + token},
+		"X-Short":       {"id=skp_abc"},
 	}
 	StripTokens(header)
 	if header.Get("Authorization") != "" || len(header.Values("X-Api-Key")) != 1 || header.Get("X-Api-Key") != "keep-me" {
 		test.Fatalf("%v", header)
+	}
+	if header.Get("X-Forwarded") != "" || header.Get("X-Short") != "id=skp_abc" {
+		test.Fatalf("token in other header: %v", header)
 	}
 }

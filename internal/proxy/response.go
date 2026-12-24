@@ -30,6 +30,9 @@ var errorUnsupportedEncoding = errors.New("unsupported content encoding")
 // modifyResponse rewrites redirect headers into proxy form and masks
 // secret values in headers and text bodies.
 func (server *Server) modifyResponse(response *http.Response, state *configurationState, runtime *ruleRuntime, rule *config.Rule, details *requestDetails) error {
+	// ReverseProxy clears the response headers after forwarding a 1xx
+	// response, so the request id is set again here.
+	response.Header.Set(RequestIDHeader, details.requestID)
 	for _, headerName := range []string{"Location", "Content-Location"} {
 		if value := response.Header.Get(headerName); value != "" {
 			response.Header.Set(headerName, server.rewriteURL(value, state, runtime, rule, details))
@@ -48,12 +51,25 @@ func (server *Server) modifyResponse(response *http.Response, state *configurati
 		return nil
 	}
 	server.redactHeaders(response.Header, runtime.redaction, details)
+	if response.StatusCode == http.StatusSwitchingProtocols {
+		return nil // the body is the upgraded connection; frames are not masked
+	}
+	// Trailers arrive after the body; the transport fills (or creates)
+	// response.Trailer at the end of the body, so they are masked there,
+	// for every content type.
+	response.Body = &trailerRedactingBody{source: response.Body, finish: func() {
+		server.redactHeaders(response.Trailer, runtime.redaction, details)
+	}}
 
-	if response.StatusCode == http.StatusSwitchingProtocols || response.StatusCode == http.StatusNoContent ||
+	if response.StatusCode == http.StatusNoContent ||
 		response.StatusCode == http.StatusNotModified || details.method == http.MethodHead || !textual(response.Header.Get("Content-Type")) {
 		return nil
 	}
 	body := response.Body
+	contentEncodings := response.Header.Values("Content-Encoding")
+	if len(contentEncodings) > 1 || len(contentEncodings) == 1 && strings.Contains(contentEncodings[0], ",") {
+		return errorUnsupportedEncoding // stacked encodings are not unpacked
+	}
 	switch strings.ToLower(strings.TrimSpace(response.Header.Get("Content-Encoding"))) {
 	case "", "identity":
 	case "gzip", "x-gzip":
@@ -71,8 +87,36 @@ func (server *Server) modifyResponse(response *http.Response, state *configurati
 	response.Header.Del("Content-Md5")
 	response.Header.Del("Digest")
 	response.ContentLength = -1
-	response.Trailer = nil // trailers would bypass the masking
 	return nil
+}
+
+// trailerRedactingBody calls finish once, at the end of the body or on
+// Close, whichever comes first.
+type trailerRedactingBody struct {
+	source   io.ReadCloser
+	finish   func()
+	finished bool
+}
+
+func (body *trailerRedactingBody) Read(data []byte) (int, error) {
+	count, readError := body.source.Read(data)
+	if errors.Is(readError, io.EOF) {
+		body.finishOnce()
+	}
+	return count, readError
+}
+
+func (body *trailerRedactingBody) Close() error {
+	closeError := body.source.Close()
+	body.finishOnce()
+	return closeError
+}
+
+func (body *trailerRedactingBody) finishOnce() {
+	if !body.finished {
+		body.finished = true
+		body.finish()
+	}
 }
 
 type gzipBody struct {

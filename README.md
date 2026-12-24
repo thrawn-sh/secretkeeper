@@ -54,7 +54,9 @@ http://<proxy>/<scheme>/<host>/<port>/<path>?<query>
 ```
 `scheme` is `https` or `wss` (`http`/`ws` only without secrets), the port is mandatory. Before matching, the target is normalized; anything ambiguous is rejected rather than cleaned up: userinfo, percent-encoded host characters, non-canonical IPs (`127.1`), dot segments (also encoded, `%2e%2e`), empty segments, ports with leading zeros. The query is forwarded unchanged.
 
-The agent token is accepted in `Proxy-Authorization` (`Bearer`, or `Basic` with the token as user or password), `x-api-key` or `Authorization`, in this order. The header that carried it is removed, and no `skp_` token is ever sent upstream.
+The agent token is accepted in `Proxy-Authorization` (`Bearer`, or `Basic` with the token as user or password), `x-api-key` or `Authorization`, in this order. The header that carried it is removed, and every header value containing something shaped like a `skp_` token is dropped before forwarding. Tokens the agent writes into the query or body are not touched.
+
+Method and path override headers (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`, `X-Original-URL`, `X-Rewrite-URL`) are removed, because some upstream frameworks would apply them after the rule check. `Upgrade` is only allowed as `websocket` on `ws`/`wss` targets.
 
 ## Configuration
 Global: `version`, `listen`, `log`, `agents`, `egress`. Everything about a service is in one block:
@@ -104,7 +106,8 @@ Never into request bodies or websocket frames: on hosts where the agent writes c
 
 ## Responses
 - Absolute and root-relative URLs in `Location`, `Content-Location` and `Link` are rewritten into proxy form when one of the agent's rules reaches the target; injected query parameters are removed from them.
-- When a rule injects a secret, responses are scanned for its value in several encodings (raw, base64, base64url, hex, URL and JSON escaping, and `user:password` of basic auth) and matches are replaced with `[REDACTED:<name>]`. This covers header values, header names (such headers are dropped) and text bodies (`text/*`, JSON, XML, form data, SSE; missing content types are scanned). Binary types such as git packfiles pass unchanged. Gzip bodies are decompressed for scanning; other encodings are refused, and the proxy asks for `Accept-Encoding: identity`. Scanning streams: bytes are only held back while they could start a match, so SSE is not delayed.
+- When a rule injects a secret, responses are scanned for its value in several encodings (raw, base64, base64url, hex, URL and JSON escaping, and `user:password` of basic auth) and matches are replaced with `[REDACTED:<name>]`. This covers header values, header names (such headers are dropped), trailers and text bodies (`text/*`, JSON, XML, form data, SSE; missing content types are scanned). Binary types such as git packfiles pass unchanged. Gzip bodies are decompressed for scanning; other or stacked encodings are refused, and the proxy asks for `Accept-Encoding: identity`. Scanning streams: bytes are only held back while they could start a match, so SSE is not delayed.
+- Informational responses (`100`, `103`) are not passed on; their headers would bypass the masking. WebSocket frames after `101` are not scanned.
 - The proxy never follows redirects itself.
 
 ## Clients
@@ -155,6 +158,7 @@ One JSON line per event on stdout (`LOG_FORMAT=text` for development). Every lin
 | `security.bad_target` | security | target not in proxy form or not normalized (`reason`: `userinfo`, `encoded_host`, `dot_segment`, `bad_port`, …) |
 | `security.ssrf_blocked` | security | target resolves to a private address without allowance |
 | `security.plain_with_secret` | security | secret over `http`/`ws` |
+| `security.upgrade_denied` | security | `Upgrade` other than `websocket` on a `ws`/`wss` target |
 | `security.git_ref_denied` | security | push to a ref that is not allowed (`ref` is logged) |
 | `security.egress_denied` | security | `CONNECT` denied (`not_allowed`, `service_host`, `private_target`) |
 | `security.secret_redacted` | security | a secret value was masked in a response (`secret` name and `location`) |

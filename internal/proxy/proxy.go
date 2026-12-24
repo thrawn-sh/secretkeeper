@@ -19,6 +19,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -30,6 +31,12 @@ import (
 	"code.shadowhunt.de/open-source/secretkeeper/internal/redact"
 	"code.shadowhunt.de/open-source/secretkeeper/internal/target"
 )
+
+// overrideHeaders let some upstream frameworks change the method or path
+// after the rule check; they never reach the upstream.
+var overrideHeaders = []string{
+	"X-Http-Method-Override", "X-Http-Method", "X-Method-Override", "X-Original-Url", "X-Rewrite-Url",
+}
 
 // RequestIDHeader carries the request id back to the agent (never
 // upstream).
@@ -210,6 +217,16 @@ func (server *Server) ServeHTTP(responseWriter http.ResponseWriter, request *htt
 		return
 	}
 
+	if upgrades := request.Header.Values("Upgrade"); len(upgrades) > 0 {
+		// Only WebSocket upgrades on ws/wss targets; other protocols
+		// (h2c, TLS upgrade, custom) would leave the checked HTTP path.
+		if len(upgrades) > 1 || !strings.EqualFold(strings.TrimSpace(upgrades[0]), "websocket") ||
+			requestTarget.Scheme != "ws" && requestTarget.Scheme != "wss" {
+			server.deny(responseWriter, details, http.StatusForbidden, "security.upgrade_denied", "upgrade_denied", "only WebSocket upgrades on ws/wss targets are allowed")
+			return
+		}
+	}
+
 	if match.GitOperation == gitproto.ReceivePack {
 		if !server.checkPush(responseWriter, request, match, details) {
 			return
@@ -345,6 +362,9 @@ func (server *Server) forward(responseWriter http.ResponseWriter, request *http.
 				}
 			}
 			outgoing.Header.Del(tokenHeader)
+			for _, overrideHeader := range overrideHeaders {
+				outgoing.Header.Del(overrideHeader)
+			}
 			auth.StripTokens(outgoing.Header)
 			inject(outgoing, rule)
 			if rule.UsesSecret() {
@@ -377,7 +397,12 @@ type recorder struct {
 }
 
 func (responseRecorder *recorder) WriteHeader(statusCode int) {
-	if responseRecorder.status == 0 && (statusCode >= 200 || statusCode == http.StatusSwitchingProtocols) {
+	if statusCode < 200 && statusCode != http.StatusSwitchingProtocols {
+		// Informational responses (100, 103) are dropped: their headers
+		// are not masked and the agent does not need them.
+		return
+	}
+	if responseRecorder.status == 0 {
 		responseRecorder.status = statusCode
 	}
 	responseRecorder.ResponseWriter.WriteHeader(statusCode)

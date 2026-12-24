@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"net/http"
+	"slices"
 	"strings"
 
 	"code.shadowhunt.de/open-source/secretkeeper/internal/config"
@@ -102,14 +103,21 @@ func extract(value string) (string, bool) {
 	return value, strings.HasPrefix(value, Prefix)
 }
 
-// StripTokens removes every header value that carries a skp_ token, so no
-// agent token (valid or not) ever leaves the proxy.
+// StripTokens removes every header value that carries a skp_ token, in
+// any header, so no agent token (valid or not) leaves the proxy in a
+// header. Tokens in the query or body are the agent's own doing and are
+// not touched.
 func StripTokens(header http.Header) {
-	for _, name := range tokenHeaders {
+	names := make([]string, 0, len(header))
+	for name := range header {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
 		values := header.Values(name)
 		keep := values[:0:0]
 		for _, value := range values {
-			if _, found := extract(value); !found && !strings.Contains(value, Prefix) {
+			if _, found := extract(value); !found && !ContainsToken(value) {
 				keep = append(keep, value)
 			}
 		}
@@ -121,4 +129,28 @@ func StripTokens(header http.Header) {
 			header.Add(name, value)
 		}
 	}
+}
+
+// ContainsToken reports whether text contains something shaped like an
+// agent token: the prefix followed by at least 20 base64url characters.
+func ContainsToken(text string) bool {
+	for rest := text; ; {
+		index := strings.Index(rest, Prefix)
+		if index < 0 {
+			return false
+		}
+		rest = rest[index+len(Prefix):]
+		length := 0
+		for length < len(rest) && isBase64URLCharacter(rest[length]) {
+			length++
+		}
+		if length >= 20 {
+			return true
+		}
+	}
+}
+
+func isBase64URLCharacter(character byte) bool {
+	return character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z' ||
+		character >= '0' && character <= '9' || character == '-' || character == '_'
 }
