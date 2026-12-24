@@ -76,6 +76,11 @@ type ruleRuntime struct {
 // a restart; there is no reload.
 func New(logger *logging.Logger, registry *metrics.Registry, configuration *config.Config, options Options) *Server {
 	server := &Server{logger: logger, metrics: registry, options: options, ownAddresses: ownAddresses()}
+	agentNames := make([]string, 0, len(configuration.Agents))
+	for _, agent := range configuration.Agents {
+		agentNames = append(agentNames, agent.Name)
+	}
+	server.limiter = newConcurrencyLimiter(agentNames)
 	state := &configurationState{
 		configuration: configuration,
 		rules:         map[*config.Rule]*ruleRuntime{},
