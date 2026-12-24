@@ -28,19 +28,49 @@ agents:
     sources: [10.89.1.11]
     max_concurrent_requests: 16
 
-# Pass-through WITHOUT secrets (CONNECT, e.g. WebFetch, curl). TLS stays end-to-end.
-# Always denied: private addresses and hosts that have a service rule below.
-egress:
-  default: deny                   # deny (recommended) | allow
-  allow:
-    - "**.wikipedia.org"
-    - docs.python.org
-    - pkg.go.dev
-    - developer.mozilla.org
-    - registry.npmjs.org
-    - pypi.org
-    - files.pythonhosted.org
-  deny: []                        # only used with default: allow
+# Pass-through WITHOUT secrets (CONNECT) for tools that use HTTPS_PROXY, mainly package
+# managers (README, "Package managers"). Off by default: without an egress block every
+# CONNECT is refused. A tunnel stays TLS end to end, so only host and port are visible and
+# checked: no paths, no URLs in the log, data can leave to any allowed host. Always denied,
+# whatever the lists say: private addresses and hosts that have a service rule below (the
+# GitHub hosts here, for example); loading warns about such entries.
+# To use it: uncomment the block, then delete every ecosystem your projects do not need.
+# A host still missing (a redirect target) shows up as security.egress_denied in the log.
+#egress:
+#  default: deny                   # deny | allow (allow is an open door and warns at load)
+#  allow:
+#    # JavaScript: npm, pnpm, yarn
+#    - registry.npmjs.org
+#    - registry.yarnpkg.com
+#    # Python: pip, uv, poetry
+#    - pypi.org
+#    - files.pythonhosted.org
+#    # Go: modules, checksums, toolchains (GOPROXY without ",direct")
+#    - proxy.golang.org
+#    - sum.golang.org
+#    # Rust: cargo (sparse index), rustup
+#    - index.crates.io
+#    - static.crates.io
+#    - static.rust-lang.org
+#    # Java, Kotlin: Maven Central, Gradle plugins and wrapper
+#    - repo.maven.apache.org
+#    - plugins.gradle.org
+#    - plugins-artifacts.gradle.org
+#    - services.gradle.org
+#    - downloads.gradle.org
+#    # Ruby: gem, bundler
+#    - rubygems.org
+#    - index.rubygems.org
+#    # PHP: composer metadata (package archives mostly come from GitHub, see README)
+#    - repo.packagist.org
+#    # .NET: dotnet, NuGet
+#    - api.nuget.org
+#    - globalcdn.nuget.org
+#    # Documentation
+#    - docs.python.org
+#    - pkg.go.dev
+#    - developer.mozilla.org
+#  deny: []                        # only used with default: allow
 
 # Each service is one self-contained block: target, secret, injection, rules.
 # Rules inherit agents, target(s), inject, private_cidrs, rewrite_responses, log_path,

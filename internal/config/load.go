@@ -184,6 +184,7 @@ func (loader *loader) load(raw *rawConfig) {
 	}
 	loader.checkConflicts()
 	loader.checkShadows()
+	loader.checkEgressServiceHosts()
 
 	secretNames := make([]string, 0, len(loader.secrets))
 	for secretName := range loader.secrets {
@@ -284,6 +285,10 @@ func (loader *loader) loadEgress(rawEgress *rawEgress) {
 	loader.configuration.Egress.Deny = parseList(rawEgress.Deny, "egress.deny")
 	if !loader.configuration.Egress.DefaultAllow && len(rawEgress.Deny) > 0 {
 		loader.addWarning("egress.deny", "has no effect with default: deny")
+	}
+	if loader.configuration.Egress.DefaultAllow {
+		loader.addWarning("egress.default", "allow lets the agent open TLS tunnels to any public host not denied; "+
+			"only host and port are visible (exfiltration, domain fronting). Prefer default: deny with an allow list")
 	}
 }
 
@@ -944,6 +949,24 @@ func (loader *loader) checkConflicts() {
 			}
 			if overlap := grantsOverlap(first, second); overlap != "" {
 				loader.addProblem("", "rules %s and %s overlap equally specific (%s); make one more specific or merge them", first.ID, second.ID, overlap)
+			}
+		}
+	}
+}
+
+// checkEgressServiceHosts warns about egress.allow entries that can never
+// apply: CONNECT to a host with a service rule is always refused, so such
+// hosts only work through the proxy URL form. One warning per entry.
+func (loader *loader) checkEgressServiceHosts() {
+	for _, allowed := range loader.configuration.Egress.Allow {
+		for _, rule := range loader.configuration.Rules {
+			conflict := slices.IndexFunc(rule.Targets, func(ruleTarget Target) bool {
+				return allowed.Host.Covers(ruleTarget.Host) || ruleTarget.Host.Covers(allowed.Host)
+			})
+			if conflict >= 0 {
+				loader.addWarning("egress.allow", "%s: overlaps %s of rule %s; CONNECT to a host with a service rule is always refused, use the proxy URL form",
+					allowed.Host, rule.Targets[conflict].Host, rule.ID)
+				break
 			}
 		}
 	}

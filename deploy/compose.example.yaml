@@ -64,9 +64,11 @@ services:
       ANTHROPIC_BASE_URL: http://secretkeeper:8080/https/api.anthropic.com/443
       ANTHROPIC_API_KEY: ${AGENT_TOKEN}
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
-      # Everything else without secrets: CONNECT through the egress lists.
-      HTTPS_PROXY: http://agent:${AGENT_TOKEN}@secretkeeper:8080
-      NO_PROXY: secretkeeper
+      # Package managers and other tools without a base URL setting: CONNECT,
+      # only with an egress allow list in config.yaml (without one, every
+      # CONNECT is refused). See README, "Package managers".
+      # HTTPS_PROXY: http://agent:${AGENT_TOKEN}@secretkeeper:8080
+      # NO_PROXY: secretkeeper
     networks:
       agents:
         ipv4_address: 10.89.1.10  # matches agents.<name>.sources in config.yaml

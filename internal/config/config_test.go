@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -672,5 +673,95 @@ func TestHostShadowing(test *testing.T) {
 	// a rule of one agent never shadows another agent's rule
 	if strings.Contains(warnings, "(one-level), so rule work-wide") {
 		test.Errorf("cross-agent shadow warning:\n%s", warnings)
+	}
+}
+
+func TestEgressDefaults(test *testing.T) {
+	// Without an egress block every CONNECT is refused.
+	none := mustParse(test, sample)
+	if none.EgressAllowed("docs.python.org", 443) || none.EgressAllowed("example.org", 443) {
+		test.Error("CONNECT allowed without an egress block")
+	}
+	// An egress block without default denies everything not listed.
+	implicit := mustParse(test, "egress: {allow: [docs.python.org]}\n"+sample)
+	if !implicit.EgressAllowed("docs.python.org", 443) || implicit.EgressAllowed("example.org", 443) {
+		test.Error("default is not deny")
+	}
+	for _, configuration := range []*Config{none, implicit} {
+		if slices.ContainsFunc(configuration.Warnings, func(warning string) bool { return strings.HasPrefix(warning, "egress.default") }) {
+			test.Errorf("warning without default: allow: %v", configuration.Warnings)
+		}
+	}
+	// default: allow works, but warns.
+	open := mustParse(test, "egress: {default: allow}\n"+sample)
+	if !open.EgressAllowed("example.org", 443) {
+		test.Error("default: allow not applied")
+	}
+	if !slices.ContainsFunc(open.Warnings, func(warning string) bool {
+		return strings.HasPrefix(warning, "egress.default: allow lets the agent open TLS tunnels")
+	}) {
+		test.Errorf("no warning for default: allow: %v", open.Warnings)
+	}
+}
+
+// The commented-out egress block of the example is valid once uncommented.
+func TestExampleEgressBlock(test *testing.T) {
+	data, readError := os.ReadFile("../../config.example.yaml")
+	if readError != nil {
+		test.Fatal(readError)
+	}
+	var block []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "#egress:") || (len(block) > 0 && strings.HasPrefix(line, "#  ")) {
+			block = append(block, strings.TrimPrefix(line, "#"))
+		} else if len(block) > 0 {
+			break
+		}
+	}
+	if len(block) < 3 {
+		test.Fatalf("commented egress block not found: %v", block)
+	}
+	// Together with the example's own services: no host of the block may have a
+	// service rule (it would never apply).
+	document := strings.Replace(string(data), "#egress:\n", strings.Join(block, "\n")+"\n#replaced:\n", 1)
+	placeholderCount := 0
+	document = regexp.MustCompile(`"<sha256 of the agent token>"`).ReplaceAllStringFunc(document, func(string) string {
+		placeholderCount++
+		return `"` + strings.Repeat(string(rune('a'+placeholderCount)), 64) + `"`
+	})
+	configuration, loadError := Parse([]byte(document), ".", fakeOptions())
+	if loadError != nil {
+		test.Fatal(loadError)
+	}
+	for _, host := range []string{"registry.npmjs.org", "files.pythonhosted.org", "proxy.golang.org", "static.crates.io", "repo.maven.apache.org", "rubygems.org", "repo.packagist.org", "api.nuget.org"} {
+		if !configuration.EgressAllowed(host, 443) || configuration.ServiceHost(host) {
+			test.Errorf("%s: not usable through CONNECT", host)
+		}
+	}
+	if configuration.EgressAllowed("example.org", 443) {
+		test.Error("example egress block allows unlisted hosts")
+	}
+	for _, warning := range configuration.Warnings {
+		if strings.HasPrefix(warning, "egress.") {
+			test.Errorf("example egress block warns: %s", warning)
+		}
+	}
+}
+
+func TestEgressServiceHostWarning(test *testing.T) {
+	configuration := mustParse(test, `egress:
+  allow: [git.example.com, "**.example.com", pkg.go.dev]
+`+sample)
+	warnings := strings.Join(configuration.Warnings, "\n")
+	for _, want := range []string{
+		"egress.allow: git.example.com: overlaps git.example.com of rule gitea/api-read",
+		"egress.allow: **.example.com: overlaps git.example.com of rule gitea/api-read",
+	} {
+		if !strings.Contains(warnings, want) {
+			test.Errorf("missing %q in:\n%s", want, warnings)
+		}
+	}
+	if strings.Contains(warnings, "pkg.go.dev: overlaps") {
+		test.Errorf("warning for a host without service rule:\n%s", warnings)
 	}
 }

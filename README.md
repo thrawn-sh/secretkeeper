@@ -11,7 +11,7 @@ A coding agent (Claude Code, OpenCode, …) can be turned against its user throu
 - Every secret is bound to the targets its rule allows: host, port, method and path. Default deny.
 - git over HTTPS is understood: repository allowlist, fetch on/off, allowed push refs.
 - Private upstream addresses are blocked unless a rule allows exactly that address.
-- Traffic without secrets can pass through via `CONNECT` with its own allow/deny list.
+- Optional fallback for tools that only know `HTTPS_PROXY`: `CONNECT` tunnels without secrets, off unless an allow list is configured.
 - Structured logs with classes and stable event codes; secret values are never logged.
 
 No TLS interception, no custom CA.
@@ -103,7 +103,7 @@ Never into request bodies or websocket frames: on hosts where the agent writes c
 
 **git.** `GET …/info/refs?service=git-upload-pack` and `POST …/git-upload-pack` need `fetch: true`; pushes need a matching `push_refs` entry for every ref the push updates (read from the pkt-lines at the start of the body). Smart-HTTP requests are only ever allowed by `git` rules, never by a broad `methods`/`paths` rule. Force pushes are not detected; use branch protection on the forge for that.
 
-**Egress.** `CONNECT` tunnels without secrets, TLS stays end to end. Patterns like `target` hosts, port 443 unless given (`example.com:8443`). Always denied: private addresses and hosts that have a service rule, which must use the proxy URL form.
+**Egress (fallback, off by default).** `CONNECT` tunnels without secrets for tools that only know `HTTPS_PROXY`. Without an `egress` block, or with `default: deny` (the default) and no `allow` list, every `CONNECT` is refused. A tunnel stays TLS end to end, so secretkeeper only sees and checks host and port: no path rules, no URL in the log, any data can leave to an allowed host, and an allowed host on a CDN can front for other sites on it. Keep the allow list short, avoid big CDN domains, and prefer the proxy URL form wherever a client takes a base URL and writes no URLs into files (package managers are the exception, see "Package managers"). `default: allow` is an open door and warns at load. Patterns like `target` hosts, port 443 unless given (`example.com:8443`). Always denied: private addresses and hosts that have a service rule, which must use the proxy URL form.
 
 **Secret files** are read with symlinks followed (podman secrets), at most 64 KiB, one trailing line end removed; CR, LF or NUL inside are errors.
 
@@ -138,14 +138,34 @@ CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
     extraHeader = Proxy-Authorization: Bearer skp_…
 ```
 ```bash
-# everything without secrets (curl, web fetches) through the egress lists
+# CONNECT for tools without a base URL setting (package managers), only with an egress allow list
 HTTPS_PROXY="http://agent:${AGENT_TOKEN}@secretkeeper:8080"   # AGENT_TOKEN=skp_…
 NO_PROXY=secretkeeper
-
-# package registries (add a service with inject: [] for them)
-npm config set registry http://secretkeeper:8080/https/registry.npmjs.org/443/
-PIP_INDEX_URL=http://secretkeeper:8080/https/pypi.org/443/simple
 ```
+
+## Package managers
+Package managers go through `CONNECT` with an egress allow list. The proxy URL form is the stricter path in general, but it does not fit them well:
+- **Lockfiles:** npm (`package-lock.json`), uv (`uv.lock`) and pip-tools write the URLs they fetched from into the lockfile. Through the proxy URL form these would be `http://secretkeeper:8080/…` URLs that fail everywhere else. Through `CONNECT` the tools see the real URLs and the lockfiles stay portable.
+- **Second hosts:** several registries serve metadata from one host and files from another (PyPI: `pypi.org` and `files.pythonhosted.org`) or redirect to a CDN. secretkeeper rewrites redirects but not links inside response bodies.
+
+**Setup.** In `config.yaml`, uncomment the `egress` block of [`config.example.yaml`](config.example.yaml) and delete the ecosystems you do not use. It lists the hosts for JavaScript, Python, Go, Rust, Java/Kotlin, Ruby, PHP and .NET. In the agent container, set `HTTPS_PROXY` and `NO_PROXY` as above. A host that is still missing, typically a redirect target, is logged as `security.egress_denied` with `reason: not_allowed` and its name. Add it if you trust it.
+
+| Ecosystem | Tools | Proxy setting | Notes |
+|---|---|---|---|
+| JavaScript | npm, pnpm, yarn | `HTTPS_PROXY` | |
+| Python | pip, uv, poetry | `HTTPS_PROXY` | |
+| Go | go | `HTTPS_PROXY` | set `GOPROXY=https://proxy.golang.org` without `,direct`: direct downloads go to the forges (GitHub etc.), which are not in the list |
+| Rust | cargo, rustup | `HTTPS_PROXY` | git dependencies need their forge |
+| Java, Kotlin | Maven, Gradle | **not** `HTTPS_PROXY` | Maven: `<proxy>` in `~/.m2/settings.xml` with `username`/`password` (token as password). Gradle: `systemProp.https.proxyHost`, `…proxyPort`, `…proxyUser`, `…proxyPassword` in `gradle.properties`. Java refuses Basic auth for tunnels unless `-Djdk.http.auth.tunneling.disabledSchemes=` is set (`MAVEN_OPTS`, `org.gradle.jvmargs`, or `JAVA_TOOL_OPTIONS`). The Gradle wrapper may redirect its download elsewhere: check the log |
+| Ruby | gem, bundler | `HTTPS_PROXY` | |
+| PHP | composer | `HTTPS_PROXY` | package archives mostly come from GitHub (`codeload.github.com`, `api.github.com`), see below |
+| .NET | dotnet, NuGet | `HTTPS_PROXY` | |
+
+**Hosts with a service rule** are always refused for `CONNECT`, and loading warns about such entries in `egress.allow`. If you have GitHub services with tokens (as in the example), GitHub downloads can only go through those rules, not through the egress list: Go direct mode, Composer archives, cargo git dependencies and tool installers like mise. Add the needed paths there with `inject: []` if the tool takes a base URL, or avoid the downloads.
+
+**Tools themselves** (Node, Python, Go, Java, …): install them while building the agent image, for example with `mise install` in the Containerfile, rather than at run time. The agent then cannot fetch other binaries, and the egress list stays limited to package registries.
+
+**Private registries** (with a token): add them as a service with the token injected and point the tool at the proxy URL form. The token stays in secretkeeper, but the tool writes the proxy URL into its lockfile, see above.
 
 ## Logging
 One JSON line per event on stdout (`LOG_FORMAT=text` for development). Every line has `time`, `level`, `class`, `event`, `msg`; request lines add `request_id` (also returned to the agent as `X-Secretkeeper-Request-Id`), `agent`, `rule`, `method`, `scheme`, `host`, `port`, `path`, `query_keys` (keys only), `status`, `bytes_in`, `bytes_out`, `duration_ms`, `upstream_ms`. Header values, bodies and query values are never logged, at any level.
