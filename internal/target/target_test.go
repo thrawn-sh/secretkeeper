@@ -9,10 +9,10 @@ import (
 	"testing"
 )
 
-func TestParseOK(t *testing.T) {
-	tests := []struct {
-		uri  string
-		want Target
+func TestParseValid(test *testing.T) {
+	testCases := []struct {
+		requestURI string
+		want       Target
 	}{
 		{"/https/api.anthropic.com/443/v1/messages", Target{
 			Scheme: "https", Host: "api.anthropic.com", Port: 443,
@@ -52,20 +52,20 @@ func TestParseOK(t *testing.T) {
 			RawPath: "/a.b/.well-known", Path: "/a.b/.well-known", Segments: []string{"a.b", ".well-known"},
 		}},
 	}
-	for _, tt := range tests {
-		got, err := Parse(tt.uri)
-		if err != nil {
-			t.Errorf("Parse(%q): %v", tt.uri, err)
+	for _, testCase := range testCases {
+		got, parseError := Parse(testCase.requestURI)
+		if parseError != nil {
+			test.Errorf("Parse(%q): %v", testCase.requestURI, parseError)
 			continue
 		}
-		if !reflect.DeepEqual(got, tt.want) {
-			t.Errorf("Parse(%q) =\n %+v\nwant\n %+v", tt.uri, got, tt.want)
+		if !reflect.DeepEqual(got, testCase.want) {
+			test.Errorf("Parse(%q) =\n %+v\nwant\n %+v", testCase.requestURI, got, testCase.want)
 		}
 	}
 }
 
-func TestParseRejects(t *testing.T) {
-	tests := []struct{ uri, reason string }{
+func TestParseRejects(test *testing.T) {
+	testCases := []struct{ requestURI, reason string }{
 		{"http://example.com/x", ReasonForm},
 		{"*", ReasonForm},
 		{"/https/example.com", ReasonForm},
@@ -91,58 +91,59 @@ func TestParseRejects(t *testing.T) {
 		{"/https/example.com/443/a/..%2Fadmin", ReasonDotSegment},
 		{"/https/example.com/443/a/..%5Cadmin", ReasonDotSegment},
 		{"/https/example.com/443/..", ReasonDotSegment},
-		{"/https/example.com/443/a//b", ReasonEmptySeg},
-		{"/https/example.com/443//", ReasonEmptySeg},
+		{"/https/example.com/443/a//b", ReasonEmptySegment},
+		{"/https/example.com/443//", ReasonEmptySegment},
 		{"/https/example.com/443/a%zz", ReasonEscape},
 		{"/https/example.com/443/a%00b", ReasonControl},
 		{"/https/example.com/443/a%0d%0ab", ReasonControl},
 	}
-	for _, tt := range tests {
-		_, err := Parse(tt.uri)
-		var e *Error
-		if !errors.As(err, &e) || e.Reason != tt.reason {
-			t.Errorf("Parse(%q) err = %v, want %s", tt.uri, err, tt.reason)
+	for _, testCase := range testCases {
+		_, parseError := Parse(testCase.requestURI)
+		var targetError *Error
+		if !errors.As(parseError, &targetError) || targetError.Reason != testCase.reason {
+			test.Errorf("Parse(%q) error = %v, want %s", testCase.requestURI, parseError, testCase.reason)
 		}
 	}
 }
 
-func TestQueryKeys(t *testing.T) {
+func TestQueryKeys(test *testing.T) {
 	got := QueryKeys("b=1&a=2&b=3&c%20d=4&&e")
 	want := []string{"a", "b", "c d", "e"}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %v want %v", got, want)
+		test.Fatalf("got %v want %v", got, want)
 	}
 }
 
-func FuzzParse(f *testing.F) {
-	for _, s := range []string{
+func FuzzParse(fuzzTarget *testing.F) {
+	for _, seed := range []string{
 		"/https/example.com/443/a/b?x=1", "/https/[::1]/443/", "/wss/a.b/1/%2e", "/https/a/1/a%2Fb/",
 	} {
-		f.Add(s)
+		fuzzTarget.Add(seed)
 	}
-	f.Fuzz(func(t *testing.T, uri string) {
-		tg, err := Parse(uri)
-		if err != nil {
+	fuzzTarget.Fuzz(func(test *testing.T, requestURI string) {
+		parsed, parseError := Parse(requestURI)
+		if parseError != nil {
 			return
 		}
 		// Invariants of an accepted target.
-		if tg.Port < 1 || tg.Port > 65535 || !strings.HasPrefix(tg.RawPath, "/") {
-			t.Fatalf("bad target %+v", tg)
+		if parsed.Port < 1 || parsed.Port > 65535 || !strings.HasPrefix(parsed.RawPath, "/") {
+			test.Fatalf("bad target %+v", parsed)
 		}
-		if strings.ContainsAny(tg.Host, "@%/\\ ") {
-			t.Fatalf("host %q", tg.Host)
+		if strings.ContainsAny(parsed.Host, "@%/\\ ") {
+			test.Fatalf("host %q", parsed.Host)
 		}
-		for _, s := range tg.Segments {
-			for _, p := range strings.FieldsFunc(s, func(r rune) bool { return r == '/' || r == '\\' }) {
-				if p == "." || p == ".." {
-					t.Fatalf("dot segment in %q", uri)
+		for _, segment := range parsed.Segments {
+			isSeparator := func(character rune) bool { return character == '/' || character == '\\' }
+			for _, piece := range strings.FieldsFunc(segment, isSeparator) {
+				if piece == "." || piece == ".." {
+					test.Fatalf("dot segment in %q", requestURI)
 				}
 			}
 		}
 		// Re-parsing the normalized form gives the same target.
-		again, err := Parse(tg.Base() + tg.RawPath)
-		if err != nil || again.Host != tg.Host || again.Path != tg.Path {
-			t.Fatalf("re-parse of %q: %+v, %v", uri, again, err)
+		reparsed, reparseError := Parse(parsed.Base() + parsed.RawPath)
+		if reparseError != nil || reparsed.Host != parsed.Host || reparsed.Path != parsed.Path {
+			test.Fatalf("re-parse of %q: %+v, %v", requestURI, reparsed, reparseError)
 		}
 	})
 }

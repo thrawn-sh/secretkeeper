@@ -15,43 +15,43 @@ import (
 
 const canary = "canary-7f3a9d2e41b8"
 
-func TestFormattingNeverReveals(t *testing.T) {
-	v := New("api", []byte(canary))
-	var sb strings.Builder
+func TestFormattingNeverReveals(test *testing.T) {
+	secretValue := New("api", []byte(canary))
+	var output strings.Builder
 	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%X", "%d", "%T"} {
-		_, _ = fmt.Fprintf(&sb, verb+"\n", v)
+		_, _ = fmt.Fprintf(&output, verb+"\n", secretValue)
 	}
-	_, _ = fmt.Fprintln(&sb, v, *v, []*Value{v}, map[string]*Value{"k": v}, struct{ S *Value }{v})
-	j, _ := json.Marshal(map[string]any{"v": v})
-	sb.Write(j)
-	h := slog.NewJSONHandler(&sb, nil)
-	slog.New(h).Info("x", "v", v)
-	slog.New(slog.NewTextHandler(&sb, nil)).Info("x", "v", v)
-	if strings.Contains(sb.String(), canary) {
-		t.Fatalf("value leaked: %s", sb.String())
+	_, _ = fmt.Fprintln(&output, secretValue, *secretValue, []*Value{secretValue},
+		map[string]*Value{"key": secretValue}, struct{ Field *Value }{secretValue})
+	encoded, _ := json.Marshal(map[string]any{"value": secretValue})
+	output.Write(encoded)
+	slog.New(slog.NewJSONHandler(&output, nil)).Info("message", "value", secretValue)
+	slog.New(slog.NewTextHandler(&output, nil)).Info("message", "value", secretValue)
+	if strings.Contains(output.String(), canary) {
+		test.Fatalf("value leaked: %s", output.String())
 	}
-	if !strings.Contains(sb.String(), "[REDACTED:api]") {
-		t.Fatalf("redaction marker missing: %s", sb.String())
+	if !strings.Contains(output.String(), "[REDACTED:api]") {
+		test.Fatalf("redaction marker missing: %s", output.String())
 	}
-	if v.Reveal() != canary {
-		t.Fatal("Reveal returned the wrong value")
+	if secretValue.Reveal() != canary {
+		test.Fatal("Reveal returned the wrong value")
 	}
 }
 
-func TestLoad(t *testing.T) {
-	dir := t.TempDir()
+func TestLoad(test *testing.T) {
+	directory := test.TempDir()
 	write := func(name, content string) string {
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
+		path := filepath.Join(directory, name)
+		if writeError := os.WriteFile(path, []byte(content), 0o600); writeError != nil {
+			test.Fatal(writeError)
 		}
-		return p
+		return path
 	}
-	tests := []struct {
-		name    string
-		content string
-		want    string
-		err     error
+	testCases := []struct {
+		name      string
+		content   string
+		want      string
+		wantError error
 	}{
 		{"plain", "abc123def", "abc123def", nil},
 		{"lf", "abc123def\n", "abc123def", nil},
@@ -64,30 +64,30 @@ func TestLoad(t *testing.T) {
 		{"too-large", strings.Repeat("a", MaxSize+1), "", ErrorTooLarge},
 		{"max", strings.Repeat("a", MaxSize), strings.Repeat("a", MaxSize), nil},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			v, err := Load(tt.name, write(tt.name, tt.content))
-			if !errors.Is(err, tt.err) {
-				t.Fatalf("err = %v, want %v", err, tt.err)
+	for _, testCase := range testCases {
+		test.Run(testCase.name, func(test *testing.T) {
+			secretValue, loadError := Load(testCase.name, write(testCase.name, testCase.content))
+			if !errors.Is(loadError, testCase.wantError) {
+				test.Fatalf("error = %v, want %v", loadError, testCase.wantError)
 			}
-			if err == nil && v.Reveal() != tt.want {
-				t.Fatalf("wrong value")
+			if loadError == nil && secretValue.Reveal() != testCase.want {
+				test.Fatalf("wrong value")
 			}
-			if err != nil && strings.Contains(err.Error(), "abc") {
-				t.Fatalf("error contains the value: %v", err)
+			if loadError != nil && strings.Contains(loadError.Error(), "abc") {
+				test.Fatalf("error contains the value: %v", loadError)
 			}
 		})
 	}
 
 	target := write("target", "linked-secret\n")
-	link := filepath.Join(dir, "link")
-	if err := os.Symlink(target, link); err != nil {
-		t.Fatal(err)
+	link := filepath.Join(directory, "link")
+	if linkError := os.Symlink(target, link); linkError != nil {
+		test.Fatal(linkError)
 	}
-	if v, err := Load("link", link); err != nil || v.Reveal() != "linked-secret" {
-		t.Fatalf("symlink: %v", err)
+	if secretValue, loadError := Load("link", link); loadError != nil || secretValue.Reveal() != "linked-secret" {
+		test.Fatalf("symlink: %v", loadError)
 	}
-	if _, err := Load("missing", filepath.Join(dir, "nope")); err == nil || !strings.Contains(err.Error(), "does not exist") {
-		t.Fatalf("missing file: %v", err)
+	if _, loadError := Load("missing", filepath.Join(directory, "nope")); loadError == nil || !strings.Contains(loadError.Error(), "does not exist") {
+		test.Fatalf("missing file: %v", loadError)
 	}
 }

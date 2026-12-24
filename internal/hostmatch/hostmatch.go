@@ -55,29 +55,29 @@ func Normalize(host string) (string, error) {
 		if !strings.HasSuffix(host, "]") {
 			return "", ErrorInvalid
 		}
-		a, err := netip.ParseAddr(host[1 : len(host)-1])
-		if err != nil || !a.Is6() || a.Zone() != "" || a.Is4In6() {
+		address, parseError := netip.ParseAddr(host[1 : len(host)-1])
+		if parseError != nil || !address.Is6() || address.Zone() != "" || address.Is4In6() {
 			return "", ErrorNonCanonicalIP
 		}
-		return "[" + a.String() + "]", nil
+		return "[" + address.String() + "]", nil
 	}
-	h := strings.TrimSuffix(host, ".")
-	if h == "" || strings.HasSuffix(h, ".") {
+	trimmed := strings.TrimSuffix(host, ".")
+	if trimmed == "" || strings.HasSuffix(trimmed, ".") {
 		return "", ErrorInvalid
 	}
-	if a, err := netip.ParseAddr(h); err == nil {
-		if !a.Is4() || a.String() != h {
+	if address, parseError := netip.ParseAddr(trimmed); parseError == nil {
+		if !address.Is4() || address.String() != trimmed {
 			return "", ErrorNonCanonicalIP
 		}
-		return h, nil
+		return trimmed, nil
 	}
-	for _, r := range h {
-		if r < 0x80 && !ldh(r) {
+	for _, character := range trimmed {
+		if character < 0x80 && !isLetterDigitHyphenOrDot(character) {
 			return "", ErrorInvalid
 		}
 	}
-	ascii, err := profile.ToASCII(h)
-	if err != nil {
+	ascii, conversionError := profile.ToASCII(trimmed)
+	if conversionError != nil {
 		return "", ErrorInvalid
 	}
 	ascii = strings.ToLower(ascii)
@@ -85,31 +85,31 @@ func Normalize(host string) (string, error) {
 		return "", ErrorInvalid
 	}
 	labels := strings.Split(ascii, ".")
-	for _, l := range labels {
-		if len(l) == 0 || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
 			return "", ErrorInvalid
 		}
 	}
-	last := labels[len(labels)-1]
-	if allDigits(last) || strings.HasPrefix(last, "0x") {
+	lastLabel := labels[len(labels)-1]
+	if allDigits(lastLabel) || strings.HasPrefix(lastLabel, "0x") {
 		return "", ErrorNonCanonicalIP
 	}
 	return ascii, nil
 }
 
-func allDigits(s string) bool {
-	for _, r := range s {
-		if r < '0' || r > '9' {
+func allDigits(text string) bool {
+	for _, character := range text {
+		if character < '0' || character > '9' {
 			return false
 		}
 	}
-	return s != ""
+	return text != ""
 }
 
 // IsIP reports whether a normalized host is an IP literal.
 func IsIP(host string) bool {
-	_, err := netip.ParseAddr(strings.Trim(host, "[]"))
-	return err == nil
+	_, parseError := netip.ParseAddr(strings.Trim(host, "[]"))
+	return parseError == nil
 }
 
 // Pattern is a parsed host pattern.
@@ -119,31 +119,31 @@ type Pattern struct {
 }
 
 // Parse parses and normalizes a pattern.
-func Parse(s string) (Pattern, error) {
+func Parse(text string) (Pattern, error) {
 	var kind Kind
-	rest := s
+	rest := text
 	switch {
-	case s == "*" || s == "**":
+	case text == "*" || text == "**":
 		return Pattern{}, ErrorBareWildcard
-	case strings.HasPrefix(s, "**."):
-		kind, rest = Many, s[3:]
-	case strings.HasPrefix(s, "*."):
-		kind, rest = One, s[2:]
+	case strings.HasPrefix(text, "**."):
+		kind, rest = Many, text[3:]
+	case strings.HasPrefix(text, "*."):
+		kind, rest = One, text[2:]
 	default:
 		kind = Exact
 	}
 	if strings.Contains(rest, "*") {
 		return Pattern{}, ErrorWildcardPosition
 	}
-	domain, err := Normalize(rest)
-	if err != nil {
-		return Pattern{}, err
+	domain, normalizeError := Normalize(rest)
+	if normalizeError != nil {
+		return Pattern{}, normalizeError
 	}
 	if kind != Exact {
 		if IsIP(domain) {
 			return Pattern{}, ErrorWildcardIP
 		}
-		if ps, _ := publicsuffix.PublicSuffix(domain); ps == domain {
+		if publicSuffix, _ := publicsuffix.PublicSuffix(domain); publicSuffix == domain {
 			return Pattern{}, ErrorPublicSuffix
 		}
 	}
@@ -151,60 +151,63 @@ func Parse(s string) (Pattern, error) {
 }
 
 // MustParse is Parse for tests and constants; it panics on error.
-func MustParse(s string) Pattern {
-	p, err := Parse(s)
-	if err != nil {
-		panic(err)
+func MustParse(text string) Pattern {
+	pattern, parseError := Parse(text)
+	if parseError != nil {
+		panic(parseError)
 	}
-	return p
+	return pattern
 }
 
 // Kind returns the pattern kind.
-func (p Pattern) Kind() Kind { return p.kind }
+func (pattern Pattern) Kind() Kind { return pattern.kind }
 
 // Labels returns the number of fixed labels, the second specificity key.
-func (p Pattern) Labels() int { return strings.Count(p.domain, ".") + 1 }
+func (pattern Pattern) Labels() int { return strings.Count(pattern.domain, ".") + 1 }
 
 // String returns the canonical pattern text.
-func (p Pattern) String() string {
-	switch p.kind {
+func (pattern Pattern) String() string {
+	switch pattern.kind {
 	case One:
-		return "*." + p.domain
+		return "*." + pattern.domain
 	case Many:
-		return "**." + p.domain
+		return "**." + pattern.domain
 	default:
-		return p.domain
+		return pattern.domain
 	}
 }
 
 // Match reports whether the normalized host matches the pattern.
-func (p Pattern) Match(host string) bool {
-	if p.kind == Exact {
-		return host == p.domain
+func (pattern Pattern) Match(host string) bool {
+	if pattern.kind == Exact {
+		return host == pattern.domain
 	}
-	prefix, ok := strings.CutSuffix(host, "."+p.domain)
-	if !ok || prefix == "" {
+	prefix, found := strings.CutSuffix(host, "."+pattern.domain)
+	if !found || prefix == "" {
 		return false
 	}
-	if p.kind == One {
+	if pattern.kind == One {
 		return !strings.Contains(prefix, ".")
 	}
 	return true
 }
 
-// Less orders patterns by specificity: it reports whether p is less
-// specific than q.
-func (p Pattern) Less(q Pattern) bool {
-	if p.kind != q.kind {
-		return p.kind < q.kind
+// Less orders patterns by specificity: it reports whether pattern is less
+// specific than other.
+func (pattern Pattern) Less(other Pattern) bool {
+	if pattern.kind != other.kind {
+		return pattern.kind < other.kind
 	}
-	return p.Labels() < q.Labels()
+	return pattern.Labels() < other.Labels()
 }
 
 // SameSpecificity reports whether neither pattern is more specific.
-func (p Pattern) SameSpecificity(q Pattern) bool { return !p.Less(q) && !q.Less(p) }
+func (pattern Pattern) SameSpecificity(other Pattern) bool {
+	return !pattern.Less(other) && !other.Less(pattern)
+}
 
-// ldh reports letters, digits, hyphen and dot.
-func ldh(r rune) bool {
-	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '.'
+// isLetterDigitHyphenOrDot reports letters, digits, hyphen and dot.
+func isLetterDigitHyphenOrDot(character rune) bool {
+	return character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z' ||
+		character >= '0' && character <= '9' || character == '-' || character == '.'
 }

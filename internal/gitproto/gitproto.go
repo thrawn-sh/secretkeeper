@@ -27,15 +27,19 @@ const (
 	Dumb // info/refs without a service: the dumb protocol, never allowed
 )
 
-func (o Operation) String() string {
-	return [...]string{"none", "info-refs-upload", "upload-pack", "info-refs-receive", "receive-pack", "dumb"}[o]
+func (operation Operation) String() string {
+	return [...]string{"none", "info-refs-upload", "upload-pack", "info-refs-receive", "receive-pack", "dumb"}[operation]
 }
 
 // IsFetch reports whether the operation reads (clone, fetch, pull).
-func (o Operation) IsFetch() bool { return o == InfoRefsUpload || o == UploadPack }
+func (operation Operation) IsFetch() bool {
+	return operation == InfoRefsUpload || operation == UploadPack
+}
 
 // IsPush reports whether the operation writes.
-func (o Operation) IsPush() bool { return o == InfoRefsReceive || o == ReceivePack }
+func (operation Operation) IsPush() bool {
+	return operation == InfoRefsReceive || operation == ReceivePack
+}
 
 // Classify recognizes a git request from its method, decoded path segments
 // and raw query. It returns the operation and the repository segments
@@ -44,49 +48,49 @@ func (o Operation) IsPush() bool { return o == InfoRefsReceive || o == ReceivePa
 // Any request that looks like git, including with an unexpected method,
 // is classified, so that only git rules can allow it.
 func Classify(method string, segments []string, rawQuery string) (Operation, []string) {
-	n := len(segments)
-	if n >= 3 && segments[n-2] == "info" && segments[n-1] == "refs" {
-		repo := trimRepo(segments[:n-2])
-		q, err := url.ParseQuery(rawQuery)
-		if err != nil {
-			return Dumb, repo
+	count := len(segments)
+	if count >= 3 && segments[count-2] == "info" && segments[count-1] == "refs" {
+		repository := trimRepository(segments[:count-2])
+		query, parseError := url.ParseQuery(rawQuery)
+		if parseError != nil {
+			return Dumb, repository
 		}
 		switch {
 		case method != "GET" && method != "HEAD":
-			return Dumb, repo
-		case len(q["service"]) != 1:
-			return Dumb, repo
-		case q.Get("service") == "git-upload-pack":
-			return InfoRefsUpload, repo
-		case q.Get("service") == "git-receive-pack":
-			return InfoRefsReceive, repo
+			return Dumb, repository
+		case len(query["service"]) != 1:
+			return Dumb, repository
+		case query.Get("service") == "git-upload-pack":
+			return InfoRefsUpload, repository
+		case query.Get("service") == "git-receive-pack":
+			return InfoRefsReceive, repository
 		default:
-			return Dumb, repo
+			return Dumb, repository
 		}
 	}
-	if n >= 2 {
-		switch segments[n-1] {
+	if count >= 2 {
+		switch segments[count-1] {
 		case "git-upload-pack":
 			if method != "POST" {
-				return Dumb, trimRepo(segments[:n-1])
+				return Dumb, trimRepository(segments[:count-1])
 			}
-			return UploadPack, trimRepo(segments[:n-1])
+			return UploadPack, trimRepository(segments[:count-1])
 		case "git-receive-pack":
 			if method != "POST" {
-				return Dumb, trimRepo(segments[:n-1])
+				return Dumb, trimRepository(segments[:count-1])
 			}
-			return ReceivePack, trimRepo(segments[:n-1])
+			return ReceivePack, trimRepository(segments[:count-1])
 		}
 	}
 	return None, nil
 }
 
-func trimRepo(segs []string) []string {
-	out := append([]string(nil), segs...)
-	if len(out) > 0 {
-		out[len(out)-1] = strings.TrimSuffix(out[len(out)-1], ".git")
+func trimRepository(segments []string) []string {
+	trimmed := append([]string(nil), segments...)
+	if len(trimmed) > 0 {
+		trimmed[len(trimmed)-1] = strings.TrimSuffix(trimmed[len(trimmed)-1], ".git")
 	}
-	return out
+	return trimmed
 }
 
 // RefUpdate is one command of a push.
@@ -95,7 +99,7 @@ type RefUpdate struct {
 }
 
 // Delete reports whether the update deletes the ref.
-func (u RefUpdate) Delete() bool { return strings.Trim(u.NewObjectID, "0") == "" }
+func (update RefUpdate) Delete() bool { return strings.Trim(update.NewObjectID, "0") == "" }
 
 // MaxCommands limits the bytes read for the command list of a push.
 const MaxCommands = 1 << 20
@@ -114,26 +118,26 @@ var (
 func ReadCommands(body io.Reader) ([]RefUpdate, []byte, error) {
 	var consumed bytes.Buffer
 	// No buffering: every byte read is in consumed, nothing is read ahead.
-	r := io.TeeReader(io.LimitReader(body, MaxCommands+1), &consumed)
+	reader := io.TeeReader(io.LimitReader(body, MaxCommands+1), &consumed)
 	var updates []RefUpdate
 	first := true
 	for {
-		var hdr [4]byte
-		if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		var lengthHeader [4]byte
+		if _, readError := io.ReadFull(reader, lengthHeader[:]); readError != nil {
 			return nil, nil, ErrorMalformed
 		}
-		n, err := strconv.ParseUint(string(hdr[:]), 16, 16)
-		if err != nil {
+		length, parseError := strconv.ParseUint(string(lengthHeader[:]), 16, 16)
+		if parseError != nil {
 			return nil, nil, ErrorMalformed
 		}
-		if n == 0 { // flush
+		if length == 0 { // flush
 			break
 		}
-		if n < 4 {
+		if length < 4 {
 			return nil, nil, ErrorMalformed
 		}
-		line := make([]byte, n-4)
-		if _, err := io.ReadFull(r, line); err != nil {
+		line := make([]byte, length-4)
+		if _, readError := io.ReadFull(reader, line); readError != nil {
 			if consumed.Len() > MaxCommands {
 				return nil, nil, ErrorTooLarge
 			}
@@ -142,41 +146,41 @@ func ReadCommands(body io.Reader) ([]RefUpdate, []byte, error) {
 		if consumed.Len() > MaxCommands {
 			return nil, nil, ErrorTooLarge
 		}
-		s := strings.TrimSuffix(string(line), "\n")
+		text := strings.TrimSuffix(string(line), "\n")
 		if first {
-			s, _, _ = strings.Cut(s, "\x00") // capabilities
+			text, _, _ = strings.Cut(text, "\x00") // capabilities
 			first = false
 		}
-		if strings.HasPrefix(s, "push-cert") {
+		if strings.HasPrefix(text, "push-cert") {
 			return nil, nil, ErrorUnsupported
 		}
-		if strings.HasPrefix(s, "shallow ") {
+		if strings.HasPrefix(text, "shallow ") {
 			continue
 		}
-		u, err := parseCommand(s)
-		if err != nil {
-			return nil, nil, err
+		update, commandError := parseCommand(text)
+		if commandError != nil {
+			return nil, nil, commandError
 		}
-		updates = append(updates, u)
+		updates = append(updates, update)
 	}
 	return updates, consumed.Bytes(), nil
 }
 
-func parseCommand(s string) (RefUpdate, error) {
-	f := strings.Split(s, " ")
-	if len(f) != 3 || !isOID(f[0]) || !isOID(f[1]) || len(f[0]) != len(f[1]) || !strings.HasPrefix(f[2], "refs/") {
+func parseCommand(text string) (RefUpdate, error) {
+	fields := strings.Split(text, " ")
+	if len(fields) != 3 || !isObjectID(fields[0]) || !isObjectID(fields[1]) || len(fields[0]) != len(fields[1]) || !strings.HasPrefix(fields[2], "refs/") {
 		return RefUpdate{}, fmt.Errorf("%w: bad command", ErrorMalformed)
 	}
-	return RefUpdate{OldObjectID: f[0], NewObjectID: f[1], Ref: f[2]}, nil
+	return RefUpdate{OldObjectID: fields[0], NewObjectID: fields[1], Ref: fields[2]}, nil
 }
 
-func isOID(s string) bool {
-	if len(s) != 40 && len(s) != 64 {
+func isObjectID(text string) bool {
+	if len(text) != 40 && len(text) != 64 {
 		return false
 	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+	for index := 0; index < len(text); index++ {
+		character := text[index]
+		if (character < '0' || character > '9') && (character < 'a' || character > 'f') {
 			return false
 		}
 	}

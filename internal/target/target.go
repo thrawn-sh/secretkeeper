@@ -21,22 +21,22 @@ type Error struct {
 	Reason string
 }
 
-func (e *Error) Error() string { return "bad target: " + e.Reason }
+func (targetError *Error) Error() string { return "bad target: " + targetError.Reason }
 
 func fail(reason string) error { return &Error{Reason: reason} }
 
 // Reasons for a rejected target.
 const (
-	ReasonForm        = "not_origin_form"
-	ReasonScheme      = "bad_scheme"
-	ReasonEncodedHost = "encoded_host"
-	ReasonUserinfo    = "userinfo"
-	ReasonHost        = "bad_host"
-	ReasonPort        = "bad_port"
-	ReasonDotSegment  = "dot_segment"
-	ReasonEmptySeg    = "empty_segment"
-	ReasonEscape      = "bad_escape"
-	ReasonControl     = "control_char"
+	ReasonForm         = "not_origin_form"
+	ReasonScheme       = "bad_scheme"
+	ReasonEncodedHost  = "encoded_host"
+	ReasonUserinfo     = "userinfo"
+	ReasonHost         = "bad_host"
+	ReasonPort         = "bad_port"
+	ReasonDotSegment   = "dot_segment"
+	ReasonEmptySegment = "empty_segment"
+	ReasonEscape       = "bad_escape"
+	ReasonControl      = "control_char"
 )
 
 // Target is a parsed, normalized request target.
@@ -51,29 +51,35 @@ type Target struct {
 }
 
 // Secure reports whether the scheme uses TLS.
-func (t Target) Secure() bool { return t.Scheme == "https" || t.Scheme == "wss" }
+func (requestTarget Target) Secure() bool {
+	return requestTarget.Scheme == "https" || requestTarget.Scheme == "wss"
+}
 
 // HTTPScheme maps ws/wss to the scheme used for the upstream request.
-func (t Target) HTTPScheme() string {
-	if t.Secure() {
+func (requestTarget Target) HTTPScheme() string {
+	if requestTarget.Secure() {
 		return "https"
 	}
 	return "http"
 }
 
 // Authority returns host:port for dialing.
-func (t Target) Authority() string { return t.Host + ":" + strconv.Itoa(t.Port) }
+func (requestTarget Target) Authority() string {
+	return requestTarget.Host + ":" + strconv.Itoa(requestTarget.Port)
+}
 
 // HostHeader returns the Host header: the port only when not the default.
-func (t Target) HostHeader() string {
-	if (t.Secure() && t.Port == 443) || (!t.Secure() && t.Port == 80) {
-		return t.Host
+func (requestTarget Target) HostHeader() string {
+	if (requestTarget.Secure() && requestTarget.Port == 443) || (!requestTarget.Secure() && requestTarget.Port == 80) {
+		return requestTarget.Host
 	}
-	return t.Authority()
+	return requestTarget.Authority()
 }
 
 // Base returns the proxy-form prefix "/<scheme>/<host>/<port>".
-func (t Target) Base() string { return Base(t.Scheme, t.Host, t.Port) }
+func (requestTarget Target) Base() string {
+	return Base(requestTarget.Scheme, requestTarget.Host, requestTarget.Port)
+}
 
 // Base returns the proxy-form prefix "/<scheme>/<host>/<port>".
 func Base(scheme, host string, port int) string {
@@ -85,19 +91,19 @@ func Parse(requestURI string) (Target, error) {
 	if !strings.HasPrefix(requestURI, "/") {
 		return Target{}, fail(ReasonForm)
 	}
-	raw, query, _ := strings.Cut(requestURI, "?")
+	rawPathWithTarget, query, _ := strings.Cut(requestURI, "?")
 	if hasControl(query) {
 		return Target{}, fail(ReasonControl)
 	}
-	parts := strings.SplitN(raw[1:], "/", 4)
+	parts := strings.SplitN(rawPathWithTarget[1:], "/", 4)
 	if len(parts) < 3 {
 		return Target{}, fail(ReasonForm)
 	}
-	t := Target{RawQuery: query}
+	requestTarget := Target{RawQuery: query}
 
 	switch parts[0] {
 	case "https", "wss", "http", "ws":
-		t.Scheme = parts[0]
+		requestTarget.Scheme = parts[0]
 	default:
 		return Target{}, fail(ReasonScheme)
 	}
@@ -111,80 +117,81 @@ func Parse(requestURI string) (Target, error) {
 	case strings.Contains(host, ":") && !strings.HasPrefix(host, "["):
 		return Target{}, fail(ReasonHost)
 	}
-	h, err := hostmatch.Normalize(host)
-	if err != nil {
+	normalizedHost, normalizeError := hostmatch.Normalize(host)
+	if normalizeError != nil {
 		return Target{}, fail(ReasonHost)
 	}
-	t.Host = h
+	requestTarget.Host = normalizedHost
 
-	port, ok := parsePort(parts[2])
-	if !ok {
+	port, valid := parsePort(parts[2])
+	if !valid {
 		return Target{}, fail(ReasonPort)
 	}
-	t.Port = port
+	requestTarget.Port = port
 
-	t.RawPath = "/"
+	requestTarget.RawPath = "/"
 	if len(parts) == 4 {
-		t.RawPath = "/" + parts[3]
+		requestTarget.RawPath = "/" + parts[3]
 	}
-	if err := t.decodePath(); err != nil {
-		return Target{}, err
+	if decodeError := requestTarget.decodePath(); decodeError != nil {
+		return Target{}, decodeError
 	}
-	return t, nil
+	return requestTarget, nil
 }
 
 // parsePort accepts 1-65535 without sign or leading zeros.
-func parsePort(s string) (int, bool) {
-	if s == "" || len(s) > 5 || s[0] == '0' {
+func parsePort(text string) (int, bool) {
+	if text == "" || len(text) > 5 || text[0] == '0' {
 		return 0, false
 	}
-	for _, r := range s {
-		if r < '0' || r > '9' {
+	for _, character := range text {
+		if character < '0' || character > '9' {
 			return 0, false
 		}
 	}
-	p, err := strconv.Atoi(s)
-	if err != nil || p < 1 || p > 65535 {
+	port, conversionError := strconv.Atoi(text)
+	if conversionError != nil || port < 1 || port > 65535 {
 		return 0, false
 	}
-	return p, true
+	return port, true
 }
 
-func (t *Target) decodePath() error {
-	rawSegs := strings.Split(t.RawPath[1:], "/")
-	segs := make([]string, len(rawSegs))
-	for i, rs := range rawSegs {
-		if rs == "" && i != len(rawSegs)-1 {
-			return fail(ReasonEmptySeg)
+func (requestTarget *Target) decodePath() error {
+	rawSegments := strings.Split(requestTarget.RawPath[1:], "/")
+	segments := make([]string, len(rawSegments))
+	for index, rawSegment := range rawSegments {
+		if rawSegment == "" && index != len(rawSegments)-1 {
+			return fail(ReasonEmptySegment)
 		}
-		s, err := url.PathUnescape(rs)
-		if err != nil {
+		segment, unescapeError := url.PathUnescape(rawSegment)
+		if unescapeError != nil {
 			return fail(ReasonEscape)
 		}
-		if hasControl(s) || hasControl(rs) {
+		if hasControl(segment) || hasControl(rawSegment) {
 			return fail(ReasonControl)
 		}
-		for _, piece := range strings.FieldsFunc(s, func(r rune) bool { return r == '/' || r == '\\' }) {
+		isSeparator := func(character rune) bool { return character == '/' || character == '\\' }
+		for _, piece := range strings.FieldsFunc(segment, isSeparator) {
 			if piece == "." || piece == ".." {
 				return fail(ReasonDotSegment)
 			}
 		}
-		if s == "." || s == ".." {
+		if segment == "." || segment == ".." {
 			return fail(ReasonDotSegment)
 		}
-		segs[i] = s
+		segments[index] = segment
 	}
-	if len(segs) == 1 && segs[0] == "" {
-		segs = []string{""}
+	if len(segments) == 1 && segments[0] == "" {
+		segments = []string{""}
 	}
-	t.Segments = segs
-	t.Path = "/" + strings.Join(segs, "/")
+	requestTarget.Segments = segments
+	requestTarget.Path = "/" + strings.Join(segments, "/")
 	return nil
 }
 
-func hasControl(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] < 0x20 || s[i] == 0x7f {
+func hasControl(text string) bool {
+	for index := 0; index < len(text); index++ {
+		if text[index] < 0x20 || text[index] == 0x7f {
 			return true
 		}
 	}
@@ -198,17 +205,17 @@ func QueryKeys(rawQuery string) []string {
 	}
 	seen := map[string]bool{}
 	var keys []string
-	for _, kv := range strings.Split(rawQuery, "&") {
-		if kv == "" {
+	for _, keyValue := range strings.Split(rawQuery, "&") {
+		if keyValue == "" {
 			continue
 		}
-		k, _, _ := strings.Cut(kv, "=")
-		if dk, err := url.QueryUnescape(k); err == nil {
-			k = dk
+		key, _, _ := strings.Cut(keyValue, "=")
+		if decodedKey, unescapeError := url.QueryUnescape(key); unescapeError == nil {
+			key = decodedKey
 		}
-		if !seen[k] {
-			seen[k] = true
-			keys = append(keys, k)
+		if !seen[key] {
+			seen[key] = true
+			keys = append(keys, key)
 		}
 	}
 	slices.Sort(keys)

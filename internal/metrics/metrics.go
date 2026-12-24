@@ -15,7 +15,7 @@ import (
 
 // Registry holds counters and gauges.
 type Registry struct {
-	mu       sync.Mutex
+	mutex    sync.Mutex
 	help     map[string]string
 	kind     map[string]string
 	counters map[string]map[string]float64 // name -> label string -> value
@@ -25,66 +25,66 @@ type Registry struct {
 
 // New returns a registry with the secretkeeper metrics declared.
 func New() *Registry {
-	r := &Registry{help: map[string]string{}, kind: map[string]string{}, counters: map[string]map[string]float64{}}
-	r.declare("secretkeeper_requests_total", "counter", "Finished requests by agent, rule and status.")
-	r.declare("secretkeeper_denied_total", "counter", "Denied requests by reason.")
-	r.declare("secretkeeper_tunnels_total", "counter", "Finished CONNECT tunnels by agent.")
-	r.declare("secretkeeper_redacted_total", "counter", "Secret values masked in responses, by secret name.")
-	r.declare("secretkeeper_config_reloads_total", "counter", "Configuration reloads by result.")
-	return r
+	registry := &Registry{help: map[string]string{}, kind: map[string]string{}, counters: map[string]map[string]float64{}}
+	registry.declare("secretkeeper_requests_total", "counter", "Finished requests by agent, rule and status.")
+	registry.declare("secretkeeper_denied_total", "counter", "Denied requests by reason.")
+	registry.declare("secretkeeper_tunnels_total", "counter", "Finished CONNECT tunnels by agent.")
+	registry.declare("secretkeeper_redacted_total", "counter", "Secret values masked in responses, by secret name.")
+	registry.declare("secretkeeper_config_reloads_total", "counter", "Configuration reloads by result.")
+	return registry
 }
 
-func (r *Registry) declare(name, kind, help string) {
-	r.help[name], r.kind[name] = help, kind
-	r.counters[name] = map[string]float64{}
+func (registry *Registry) declare(name, kind, help string) {
+	registry.help[name], registry.kind[name] = help, kind
+	registry.counters[name] = map[string]float64{}
 }
 
-// Add adds v to a counter; labels are name/value pairs.
-func (r *Registry) Add(name string, v float64, labels ...string) {
-	var sb strings.Builder
-	for i := 0; i+1 < len(labels); i += 2 {
-		if i > 0 {
-			sb.WriteByte(',')
+// Add adds amount to a counter; labels are name/value pairs.
+func (registry *Registry) Add(name string, amount float64, labels ...string) {
+	var labelText strings.Builder
+	for index := 0; index+1 < len(labels); index += 2 {
+		if index > 0 {
+			labelText.WriteByte(',')
 		}
-		fmt.Fprintf(&sb, "%s=%q", labels[i], labels[i+1])
+		fmt.Fprintf(&labelText, "%s=%q", labels[index], labels[index+1])
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if m, ok := r.counters[name]; ok {
-		m[sb.String()] += v
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	if counter, declared := registry.counters[name]; declared {
+		counter[labelText.String()] += amount
 	}
 }
 
 // Increment adds one.
-func (r *Registry) Increment(name string, labels ...string) { r.Add(name, 1, labels...) }
+func (registry *Registry) Increment(name string, labels ...string) { registry.Add(name, 1, labels...) }
 
 // WriteTo writes all metrics, sorted.
-func (r *Registry) WriteTo(w io.Writer) (int64, error) {
-	r.mu.Lock()
-	var sb strings.Builder
-	names := make([]string, 0, len(r.counters))
-	for n := range r.counters {
-		names = append(names, n)
+func (registry *Registry) WriteTo(writer io.Writer) (int64, error) {
+	registry.mutex.Lock()
+	var output strings.Builder
+	names := make([]string, 0, len(registry.counters))
+	for name := range registry.counters {
+		names = append(names, name)
 	}
 	slices.Sort(names)
-	for _, n := range names {
-		fmt.Fprintf(&sb, "# HELP %s %s\n# TYPE %s %s\n", n, r.help[n], n, r.kind[n])
-		keys := make([]string, 0, len(r.counters[n]))
-		for k := range r.counters[n] {
-			keys = append(keys, k)
+	for _, name := range names {
+		fmt.Fprintf(&output, "# HELP %s %s\n# TYPE %s %s\n", name, registry.help[name], name, registry.kind[name])
+		labelSets := make([]string, 0, len(registry.counters[name]))
+		for labelSet := range registry.counters[name] {
+			labelSets = append(labelSets, labelSet)
 		}
-		slices.Sort(keys)
-		for _, k := range keys {
-			if k == "" {
-				fmt.Fprintf(&sb, "%s %g\n", n, r.counters[n][k])
+		slices.Sort(labelSets)
+		for _, labelSet := range labelSets {
+			if labelSet == "" {
+				fmt.Fprintf(&output, "%s %g\n", name, registry.counters[name][labelSet])
 			} else {
-				fmt.Fprintf(&sb, "%s{%s} %g\n", n, k, r.counters[n][k])
+				fmt.Fprintf(&output, "%s{%s} %g\n", name, labelSet, registry.counters[name][labelSet])
 			}
 		}
 	}
-	r.mu.Unlock()
-	fmt.Fprintf(&sb, "# HELP secretkeeper_open_streams Forwarded requests in progress.\n# TYPE secretkeeper_open_streams gauge\nsecretkeeper_open_streams %d\n", r.Streams.Load())
-	fmt.Fprintf(&sb, "# HELP secretkeeper_open_tunnels CONNECT tunnels in progress.\n# TYPE secretkeeper_open_tunnels gauge\nsecretkeeper_open_tunnels %d\n", r.Tunnels.Load())
-	n, err := io.WriteString(w, sb.String())
-	return int64(n), err
+	registry.mutex.Unlock()
+	fmt.Fprintf(&output, "# HELP secretkeeper_open_streams Forwarded requests in progress.\n# TYPE secretkeeper_open_streams gauge\nsecretkeeper_open_streams %d\n", registry.Streams.Load())
+	fmt.Fprintf(&output, "# HELP secretkeeper_open_tunnels CONNECT tunnels in progress.\n# TYPE secretkeeper_open_tunnels gauge\nsecretkeeper_open_tunnels %d\n", registry.Tunnels.Load())
+	written, writeError := io.WriteString(writer, output.String())
+	return int64(written), writeError
 }

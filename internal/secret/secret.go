@@ -36,56 +36,60 @@ func New(name string, value []byte) *Value {
 }
 
 // Name returns the secret's name; it is not secret.
-func (v *Value) Name() string {
-	if v == nil {
+func (secretValue *Value) Name() string {
+	if secretValue == nil {
 		return ""
 	}
-	return v.name
+	return secretValue.name
 }
 
 // Length returns the length of the value; it is used for warnings only.
-func (v *Value) Length() int {
-	if v == nil {
+func (secretValue *Value) Length() int {
+	if secretValue == nil {
 		return 0
 	}
-	return len(v.value)
+	return len(secretValue.value)
 }
 
 // Reveal returns the plain value. Only the injecting code may call it.
-func (v *Value) Reveal() string {
-	if v == nil {
+func (secretValue *Value) Reveal() string {
+	if secretValue == nil {
 		return ""
 	}
-	return string(v.value)
+	return string(secretValue.value)
 }
 
 // Equal reports whether two secrets have the same name and value.
-func (v *Value) Equal(o *Value) bool {
-	if v == nil || o == nil {
-		return v == o
+func (secretValue *Value) Equal(other *Value) bool {
+	if secretValue == nil || other == nil {
+		return secretValue == other
 	}
-	return v.name == o.name && bytes.Equal(v.value, o.value)
+	return secretValue.name == other.name && bytes.Equal(secretValue.value, other.value)
 }
 
-func (v *Value) redacted() string { return "[REDACTED:" + v.Name() + "]" }
+func (secretValue *Value) redacted() string { return "[REDACTED:" + secretValue.Name() + "]" }
 
 // String implements fmt.Stringer.
-func (v *Value) String() string { return v.redacted() }
+func (secretValue *Value) String() string { return secretValue.redacted() }
 
 // GoString implements fmt.GoStringer.
-func (v *Value) GoString() string { return v.redacted() }
+func (secretValue *Value) GoString() string { return secretValue.redacted() }
 
 // Format implements fmt.Formatter for every verb.
-func (v *Value) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, v.redacted()) }
+func (secretValue *Value) Format(state fmt.State, _ rune) {
+	_, _ = io.WriteString(state, secretValue.redacted())
+}
 
 // MarshalJSON implements json.Marshaler.
-func (v *Value) MarshalJSON() ([]byte, error) { return []byte(`"` + v.redacted() + `"`), nil }
+func (secretValue *Value) MarshalJSON() ([]byte, error) {
+	return []byte(`"` + secretValue.redacted() + `"`), nil
+}
 
 // MarshalText implements encoding.TextMarshaler.
-func (v *Value) MarshalText() ([]byte, error) { return []byte(v.redacted()), nil }
+func (secretValue *Value) MarshalText() ([]byte, error) { return []byte(secretValue.redacted()), nil }
 
 // LogValue implements slog.LogValuer.
-func (v *Value) LogValue() slog.Value { return slog.StringValue(v.redacted()) }
+func (secretValue *Value) LogValue() slog.Value { return slog.StringValue(secretValue.redacted()) }
 
 // Errors returned by Load. They never contain the value.
 var (
@@ -98,17 +102,17 @@ var (
 // symlinks). One trailing line end is removed; CR, LF or NUL elsewhere,
 // an empty value or a file over MaxSize are errors.
 func Load(name, path string) (*Value, error) {
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return nil, fmt.Errorf("secret %q: %w", name, pathError(err))
+	resolved, resolveError := filepath.EvalSymlinks(path)
+	if resolveError != nil {
+		return nil, fmt.Errorf("secret %q: %w", name, pathError(resolveError))
 	}
-	f, err := os.Open(resolved) // #nosec G304 -- path comes from the operator's config
-	if err != nil {
-		return nil, fmt.Errorf("secret %q: %w", name, pathError(err))
+	file, openError := os.Open(resolved) // #nosec G304 -- path comes from the operator's config
+	if openError != nil {
+		return nil, fmt.Errorf("secret %q: %w", name, pathError(openError))
 	}
-	defer func() { _ = f.Close() }()
-	data, err := io.ReadAll(io.LimitReader(f, MaxSize+1))
-	if err != nil {
+	defer func() { _ = file.Close() }()
+	data, readError := io.ReadAll(io.LimitReader(file, MaxSize+1))
+	if readError != nil {
 		return nil, fmt.Errorf("secret %q: read failed", name)
 	}
 	defer clear(data)
@@ -131,11 +135,11 @@ func parse(name string, data []byte) (*Value, error) {
 }
 
 // pathError keeps the error kind but drops wrapped details.
-func pathError(err error) error {
+func pathError(cause error) error {
 	switch {
-	case errors.Is(err, os.ErrNotExist):
+	case errors.Is(cause, os.ErrNotExist):
 		return errors.New("file does not exist")
-	case errors.Is(err, os.ErrPermission):
+	case errors.Is(cause, os.ErrPermission):
 		return errors.New("file not readable")
 	default:
 		return errors.New("file cannot be opened")

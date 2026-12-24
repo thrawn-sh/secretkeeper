@@ -7,26 +7,26 @@ import (
 	"testing"
 )
 
-func TestWrite(t *testing.T) {
-	r := New()
-	r.Increment("secretkeeper_denied_total", "reason", "no_rule")
-	r.Increment("secretkeeper_denied_total", "reason", "no_rule")
-	r.Increment("secretkeeper_denied_total", "reason", "auth_missing")
-	r.Increment("unknown_metric")
-	r.Streams.Add(2)
-	var sb strings.Builder
-	_, _ = r.WriteTo(&sb)
-	out := sb.String()
+func TestWrite(test *testing.T) {
+	registry := New()
+	registry.Increment("secretkeeper_denied_total", "reason", "no_rule")
+	registry.Increment("secretkeeper_denied_total", "reason", "no_rule")
+	registry.Increment("secretkeeper_denied_total", "reason", "auth_missing")
+	registry.Increment("unknown_metric")
+	registry.Streams.Add(2)
+	var builder strings.Builder
+	_, _ = registry.WriteTo(&builder)
+	output := builder.String()
 	for _, want := range []string{
 		"secretkeeper_denied_total{reason=\"auth_missing\"} 1\nsecretkeeper_denied_total{reason=\"no_rule\"} 2\n",
 		"secretkeeper_open_streams 2\n",
 		"# TYPE secretkeeper_requests_total counter\n",
 	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("missing %q in\n%s", want, out)
+		if !strings.Contains(output, want) {
+			test.Errorf("missing %q in\n%s", want, output)
 		}
 	}
-	if strings.Contains(out, "unknown_metric") {
-		t.Error("undeclared metric written")
+	if strings.Contains(output, "unknown_metric") {
+		test.Error("undeclared metric written")
 	}
 }

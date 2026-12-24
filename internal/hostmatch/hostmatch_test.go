@@ -8,11 +8,11 @@ import (
 	"testing"
 )
 
-func TestNormalize(t *testing.T) {
-	tests := []struct {
-		in   string
-		want string
-		err  error
+func TestNormalize(test *testing.T) {
+	testCases := []struct {
+		input     string
+		want      string
+		wantError error
 	}{
 		{"API.Example.COM", "api.example.com", nil},
 		{"example.com.", "example.com", nil},
@@ -40,16 +40,16 @@ func TestNormalize(t *testing.T) {
 		{"evil.com%2f", "", ErrorInvalid},
 		{strings.Repeat("a", 64) + ".com", "", ErrorInvalid},
 	}
-	for _, tt := range tests {
-		got, err := Normalize(tt.in)
-		if !errors.Is(err, tt.err) || got != tt.want {
-			t.Errorf("Normalize(%q) = %q, %v; want %q, %v", tt.in, got, err, tt.want, tt.err)
+	for _, testCase := range testCases {
+		got, normalizeError := Normalize(testCase.input)
+		if !errors.Is(normalizeError, testCase.wantError) || got != testCase.want {
+			test.Errorf("Normalize(%q) = %q, %v; want %q, %v", testCase.input, got, normalizeError, testCase.want, testCase.wantError)
 		}
 	}
 }
 
-func TestParse(t *testing.T) {
-	ok := []struct{ in, want string }{
+func TestParse(test *testing.T) {
+	valid := []struct{ input, want string }{
 		{"api.example.com", "api.example.com"},
 		{"*.Example.com", "*.example.com"},
 		{"**.example.com.", "**.example.com"},
@@ -57,15 +57,15 @@ func TestParse(t *testing.T) {
 		{"10.0.0.1", "10.0.0.1"},
 		{"*.example.internal", "*.example.internal"},
 	}
-	for _, tt := range ok {
-		p, err := Parse(tt.in)
-		if err != nil || p.String() != tt.want {
-			t.Errorf("Parse(%q) = %q, %v; want %q", tt.in, p, err, tt.want)
+	for _, testCase := range valid {
+		pattern, parseError := Parse(testCase.input)
+		if parseError != nil || pattern.String() != testCase.want {
+			test.Errorf("Parse(%q) = %q, %v; want %q", testCase.input, pattern, parseError, testCase.want)
 		}
 	}
-	bad := []struct {
-		in  string
-		err error
+	invalid := []struct {
+		input     string
+		wantError error
 	}{
 		{"*", ErrorBareWildcard},
 		{"**", ErrorBareWildcard},
@@ -81,15 +81,15 @@ func TestParse(t *testing.T) {
 		{"*.10.0.0.1", ErrorWildcardIP},
 		{"*.[::1]", ErrorWildcardIP},
 	}
-	for _, tt := range bad {
-		if _, err := Parse(tt.in); !errors.Is(err, tt.err) {
-			t.Errorf("Parse(%q) err = %v; want %v", tt.in, err, tt.err)
+	for _, testCase := range invalid {
+		if _, parseError := Parse(testCase.input); !errors.Is(parseError, testCase.wantError) {
+			test.Errorf("Parse(%q) error = %v; want %v", testCase.input, parseError, testCase.wantError)
 		}
 	}
 }
 
-func TestMatch(t *testing.T) {
-	tests := []struct {
+func TestMatch(test *testing.T) {
+	testCases := []struct {
 		pattern string
 		host    string
 		want    bool
@@ -107,61 +107,61 @@ func TestMatch(t *testing.T) {
 		{"**.example.com", "evilexample.com", false},
 		{"**.example.com", "xexample.com", false},
 	}
-	for _, tt := range tests {
-		if got := MustParse(tt.pattern).Match(tt.host); got != tt.want {
-			t.Errorf("%q.Match(%q) = %v", tt.pattern, tt.host, got)
+	for _, testCase := range testCases {
+		if got := MustParse(testCase.pattern).Match(testCase.host); got != testCase.want {
+			test.Errorf("%q.Match(%q) = %v", testCase.pattern, testCase.host, got)
 		}
 	}
 }
 
-func TestSpecificity(t *testing.T) {
+func TestSpecificity(test *testing.T) {
 	order := []string{"**.example.com", "**.git.example.com", "*.example.com", "*.git.example.com", "git.example.com"}
-	for i := 1; i < len(order); i++ {
-		a, b := MustParse(order[i-1]), MustParse(order[i])
-		if !a.Less(b) || b.Less(a) {
-			t.Errorf("%s should be less specific than %s", a, b)
+	for index := 1; index < len(order); index++ {
+		lessSpecific, moreSpecific := MustParse(order[index-1]), MustParse(order[index])
+		if !lessSpecific.Less(moreSpecific) || moreSpecific.Less(lessSpecific) {
+			test.Errorf("%s should be less specific than %s", lessSpecific, moreSpecific)
 		}
 	}
 	if !MustParse("*.a.com").SameSpecificity(MustParse("*.b.com")) {
-		t.Error("same kind and labels should tie")
+		test.Error("same kind and labels should tie")
 	}
 }
 
 // referenceMatch is a deliberately simple implementation for fuzzing.
 func referenceMatch(pattern, host string) bool {
-	pl := strings.Split(pattern, ".")
-	hl := strings.Split(host, ".")
-	switch pl[0] {
+	patternLabels := strings.Split(pattern, ".")
+	hostLabels := strings.Split(host, ".")
+	switch patternLabels[0] {
 	case "*":
-		if len(hl) != len(pl) {
+		if len(hostLabels) != len(patternLabels) {
 			return false
 		}
-		return strings.Join(hl[1:], ".") == strings.Join(pl[1:], ".")
+		return strings.Join(hostLabels[1:], ".") == strings.Join(patternLabels[1:], ".")
 	case "**":
-		if len(hl) < len(pl) {
+		if len(hostLabels) < len(patternLabels) {
 			return false
 		}
-		return strings.Join(hl[len(hl)-len(pl)+1:], ".") == strings.Join(pl[1:], ".")
+		return strings.Join(hostLabels[len(hostLabels)-len(patternLabels)+1:], ".") == strings.Join(patternLabels[1:], ".")
 	default:
 		return host == pattern
 	}
 }
 
-func FuzzMatch(f *testing.F) {
-	f.Add("*.example.com", "api.example.com")
-	f.Add("**.example.com", "a.b.example.com")
-	f.Add("example.com", "example.com")
-	f.Fuzz(func(t *testing.T, pattern, host string) {
-		p, err := Parse(pattern)
-		if err != nil {
+func FuzzMatch(fuzzTarget *testing.F) {
+	fuzzTarget.Add("*.example.com", "api.example.com")
+	fuzzTarget.Add("**.example.com", "a.b.example.com")
+	fuzzTarget.Add("example.com", "example.com")
+	fuzzTarget.Fuzz(func(test *testing.T, patternText, host string) {
+		pattern, parseError := Parse(patternText)
+		if parseError != nil {
 			return
 		}
-		h, err := Normalize(host)
-		if err != nil {
+		normalized, normalizeError := Normalize(host)
+		if normalizeError != nil {
 			return
 		}
-		if got, want := p.Match(h), referenceMatch(p.String(), h); got != want {
-			t.Fatalf("%q.Match(%q) = %v, reference %v", p, h, got, want)
+		if got, want := pattern.Match(normalized), referenceMatch(pattern.String(), normalized); got != want {
+			test.Fatalf("%q.Match(%q) = %v, reference %v", pattern, normalized, got, want)
 		}
 	})
 }

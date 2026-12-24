@@ -19,26 +19,26 @@ import (
 // Prefix starts every agent token.
 const Prefix = "skp_"
 
-const tokenLen = len(Prefix) + 43 // 32 bytes base64url without padding
+const tokenLength = len(Prefix) + 43 // 32 bytes base64url without padding
 
 // NewToken returns a new random token and its hex SHA-256.
-func NewToken() (token, hash string, err error) {
-	var b [32]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", "", err
+func NewToken() (token, hash string, failure error) {
+	var randomBytes [32]byte
+	if _, readError := rand.Read(randomBytes[:]); readError != nil {
+		return "", "", readError
 	}
-	token = Prefix + base64.RawURLEncoding.EncodeToString(b[:])
-	sum := sha256.Sum256([]byte(token))
-	return token, hex.EncodeToString(sum[:]), nil
+	token = Prefix + base64.RawURLEncoding.EncodeToString(randomBytes[:])
+	digest := sha256.Sum256([]byte(token))
+	return token, hex.EncodeToString(digest[:]), nil
 }
 
 // wellFormed checks the token format before hashing.
-func wellFormed(t string) bool {
-	if len(t) != tokenLen || !strings.HasPrefix(t, Prefix) {
+func wellFormed(token string) bool {
+	if len(token) != tokenLength || !strings.HasPrefix(token, Prefix) {
 		return false
 	}
-	_, err := base64.RawURLEncoding.DecodeString(t[len(Prefix):])
-	return err == nil
+	_, decodeError := base64.RawURLEncoding.DecodeString(token[len(Prefix):])
+	return decodeError == nil
 }
 
 // Headers searched for a token, in order.
@@ -53,24 +53,24 @@ type Result struct {
 
 // Identify finds the agent token in the request headers and returns the
 // matching agent. All agents are compared in constant time.
-func Identify(h http.Header, agents []*config.Agent) Result {
+func Identify(header http.Header, agents []*config.Agent) Result {
 	for _, name := range tokenHeaders {
-		for _, v := range h.Values(name) {
-			tok, ok := extract(v)
-			if !ok {
+		for _, value := range header.Values(name) {
+			token, found := extract(value)
+			if !found {
 				continue
 			}
-			res := Result{Header: name, Found: true}
-			if !wellFormed(tok) {
-				return res
+			result := Result{Header: name, Found: true}
+			if !wellFormed(token) {
+				return result
 			}
-			sum := sha256.Sum256([]byte(tok))
-			for _, a := range agents {
-				if subtle.ConstantTimeCompare(sum[:], a.TokenHash[:]) == 1 {
-					res.Agent = a
+			digest := sha256.Sum256([]byte(token))
+			for _, agent := range agents {
+				if subtle.ConstantTimeCompare(digest[:], agent.TokenHash[:]) == 1 {
+					result.Agent = agent
 				}
 			}
-			return res
+			return result
 		}
 	}
 	return Result{}
@@ -78,47 +78,47 @@ func Identify(h http.Header, agents []*config.Agent) Result {
 
 // extract gets a skp_ token from "Bearer x", "Basic b64(user:x)" (token
 // as user or password) or a bare value.
-func extract(v string) (string, bool) {
-	v = strings.TrimSpace(v)
-	scheme, rest, hasSpace := strings.Cut(v, " ")
+func extract(value string) (string, bool) {
+	value = strings.TrimSpace(value)
+	scheme, rest, hasSpace := strings.Cut(value, " ")
 	if hasSpace {
 		rest = strings.TrimSpace(rest)
 		switch strings.ToLower(scheme) {
 		case "bearer":
 			return rest, strings.HasPrefix(rest, Prefix)
 		case "basic":
-			dec, err := base64.StdEncoding.DecodeString(rest)
-			if err != nil {
+			decoded, decodeError := base64.StdEncoding.DecodeString(rest)
+			if decodeError != nil {
 				return "", false
 			}
-			user, pass, _ := strings.Cut(string(dec), ":")
-			if strings.HasPrefix(pass, Prefix) {
-				return pass, true
+			user, password, _ := strings.Cut(string(decoded), ":")
+			if strings.HasPrefix(password, Prefix) {
+				return password, true
 			}
 			return user, strings.HasPrefix(user, Prefix)
 		}
 		return "", false
 	}
-	return v, strings.HasPrefix(v, Prefix)
+	return value, strings.HasPrefix(value, Prefix)
 }
 
 // StripTokens removes every header value that carries a skp_ token, so no
 // agent token (valid or not) ever leaves the proxy.
-func StripTokens(h http.Header) {
+func StripTokens(header http.Header) {
 	for _, name := range tokenHeaders {
-		vals := h.Values(name)
-		keep := vals[:0:0]
-		for _, v := range vals {
-			if _, ok := extract(v); !ok && !strings.Contains(v, Prefix) {
-				keep = append(keep, v)
+		values := header.Values(name)
+		keep := values[:0:0]
+		for _, value := range values {
+			if _, found := extract(value); !found && !strings.Contains(value, Prefix) {
+				keep = append(keep, value)
 			}
 		}
-		if len(keep) == len(vals) {
+		if len(keep) == len(values) {
 			continue
 		}
-		h.Del(name)
-		for _, v := range keep {
-			h.Add(name, v)
+		header.Del(name)
+		for _, value := range keep {
+			header.Add(name, value)
 		}
 	}
 }

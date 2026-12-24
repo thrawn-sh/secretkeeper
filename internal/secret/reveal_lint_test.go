@@ -19,33 +19,34 @@ var revealAllowed = map[string]bool{
 	"internal/redact/redact.go": true,
 }
 
-func TestRevealOnlyInAllowedFiles(t *testing.T) {
-	root, err := filepath.Abs("../..")
-	if err != nil {
-		t.Fatal(err)
+func TestRevealOnlyInAllowedFiles(test *testing.T) {
+	root, absoluteError := filepath.Abs("../..")
+	if absoluteError != nil {
+		test.Fatal(absoluteError)
 	}
-	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	walkError := filepath.WalkDir(root, func(path string, entry fs.DirEntry, entryError error) error {
+		if entryError != nil {
+			return entryError
 		}
-		if d.IsDir() && (d.Name() == ".git" || d.Name() == ".cache") {
+		// Hidden directories: .git, caches and tool worktrees.
+		if entry.IsDir() && path != root && strings.HasPrefix(entry.Name(), ".") {
 			return filepath.SkipDir
 		}
-		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+		if entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
-		rel, _ := filepath.Rel(root, path)
-		rel = filepath.ToSlash(rel)
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
+		relative, _ := filepath.Rel(root, path)
+		relative = filepath.ToSlash(relative)
+		data, readError := os.ReadFile(path)
+		if readError != nil {
+			return readError
 		}
-		if strings.Contains(string(data), ".Reveal()") && !revealAllowed[rel] {
-			t.Errorf("%s calls Reveal(); only %v may", rel, revealAllowed)
+		if strings.Contains(string(data), ".Reveal()") && !revealAllowed[relative] {
+			test.Errorf("%s calls Reveal(); only %v may", relative, revealAllowed)
 		}
 		return nil
 	})
-	if err != nil {
-		t.Fatal(err)
+	if walkError != nil {
+		test.Fatal(walkError)
 	}
 }
