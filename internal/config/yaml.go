@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -157,7 +158,12 @@ func checkNode(n *yaml.Node, problems *[]string) {
 	}
 }
 
-// cleanYAMLError drops the "yaml: " prefix.
+// cleanYAMLError drops the "yaml: " prefix and internal type names.
 func cleanYAMLError(err error) error {
-	return errors.New(strings.TrimPrefix(strings.ReplaceAll(err.Error(), "yaml: ", ""), "unmarshal errors:\n  "))
+	s := strings.ReplaceAll(err.Error(), "yaml: ", "")
+	s = strings.TrimPrefix(s, "unmarshal errors:\n  ")
+	s = typeName.ReplaceAllString(s, "")
+	return errors.New(s)
 }
+
+var typeName = regexp.MustCompile(` in type config\.\w+`)

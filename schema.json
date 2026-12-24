@@ -1,0 +1,166 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://code.shadowhunt.de/open-source/secretkeeper/schema.json",
+  "title": "secretkeeper configuration",
+  "description": "Editor support only; secretkeeper validates the file itself and is stricter.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "agents", "services"],
+  "properties": {
+    "version": { "const": 1 },
+    "listen": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "proxy": { "type": "string", "description": "host:port of the proxy (default :8080)" },
+        "health": { "type": "string", "description": "host:port for /healthz, /readyz, /metrics (default :9090, empty disables)" }
+      }
+    },
+    "log": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "level": { "enum": ["error", "warn", "info", "debug"] },
+        "format": { "enum": ["json", "text"] }
+      }
+    },
+    "agents": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["token_sha256"],
+        "properties": {
+          "token_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "printed by: secretkeeper token" },
+          "sources": { "type": "array", "items": { "type": "string" }, "description": "allowed source IPs or CIDRs (empty: any)" }
+        }
+      }
+    },
+    "egress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default": { "enum": ["deny", "allow"] },
+        "allow": { "type": "array", "items": { "$ref": "#/$defs/hostPattern" } },
+        "deny": { "type": "array", "items": { "$ref": "#/$defs/hostPattern" } }
+      }
+    },
+    "services": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/service" }
+    }
+  },
+  "$defs": {
+    "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" },
+    "hostPattern": {
+      "type": "string",
+      "description": "host, *.domain (one label) or **.domain (one or more labels), optional :port (default 443)"
+    },
+    "target": {
+      "type": "string",
+      "pattern": "^(https|http|wss|ws)://[^/?#@]+:[0-9]{1,5}/?$",
+      "description": "scheme://host:port; host may start with *. or **."
+    },
+    "inject": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "header": { "type": "string" },
+        "query": { "type": "string" },
+        "value": { "type": "string", "description": "may contain {secret} or {secret.<key>}" },
+        "ws_subprotocol": { "type": "string" },
+        "basic": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["user", "password"],
+          "properties": { "user": { "type": "string" }, "password": { "type": "string" } }
+        }
+      },
+      "oneOf": [
+        { "required": ["header", "value"] },
+        { "required": ["query", "value"] },
+        { "required": ["ws_subprotocol"] },
+        { "required": ["basic"] }
+      ]
+    },
+    "git": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repos"],
+      "properties": {
+        "repos": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "fetch": { "type": "boolean" },
+        "push_refs": { "type": "array", "items": { "type": "string", "pattern": "^refs/" } }
+      }
+    },
+    "common": {
+      "name": { "$ref": "#/$defs/name" },
+      "agents": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+      "target": { "$ref": "#/$defs/target" },
+      "targets": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/target" } },
+      "inject": { "type": "array", "items": { "$ref": "#/$defs/inject" } },
+      "private_cidrs": { "type": "array", "items": { "type": "string" } },
+      "ca_file": { "type": "string" },
+      "methods": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^([A-Z]+|\\*)$" } },
+      "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^/" } },
+      "git": { "$ref": "#/$defs/git" },
+      "rewrite_responses": { "type": "boolean" },
+      "log_path": { "enum": ["full", "prefix"] },
+      "broad_secret": { "type": "boolean" }
+    },
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": { "$ref": "#/$defs/common/name" },
+        "agents": { "$ref": "#/$defs/common/agents" },
+        "target": { "$ref": "#/$defs/common/target" },
+        "targets": { "$ref": "#/$defs/common/targets" },
+        "inject": { "$ref": "#/$defs/common/inject" },
+        "private_cidrs": { "$ref": "#/$defs/common/private_cidrs" },
+        "ca_file": { "$ref": "#/$defs/common/ca_file" },
+        "methods": { "$ref": "#/$defs/common/methods" },
+        "paths": { "$ref": "#/$defs/common/paths" },
+        "git": { "$ref": "#/$defs/common/git" },
+        "rewrite_responses": { "$ref": "#/$defs/common/rewrite_responses" },
+        "log_path": { "$ref": "#/$defs/common/log_path" },
+        "broad_secret": { "$ref": "#/$defs/common/broad_secret" }
+      }
+    },
+    "service": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": { "$ref": "#/$defs/common/name" },
+        "agents": { "$ref": "#/$defs/common/agents" },
+        "target": { "$ref": "#/$defs/common/target" },
+        "targets": { "$ref": "#/$defs/common/targets" },
+        "secret": { "type": "string", "description": "path to the secret file, e.g. /run/secrets/name" },
+        "secrets": { "type": "object", "additionalProperties": { "type": "string" }, "description": "several secrets, used as {secret.<key>}" },
+        "inject": { "$ref": "#/$defs/common/inject" },
+        "private_cidrs": { "$ref": "#/$defs/common/private_cidrs" },
+        "ca_file": { "$ref": "#/$defs/common/ca_file" },
+        "methods": { "$ref": "#/$defs/common/methods" },
+        "paths": { "$ref": "#/$defs/common/paths" },
+        "git": { "$ref": "#/$defs/common/git" },
+        "rules": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/rule" } },
+        "rewrite_responses": { "$ref": "#/$defs/common/rewrite_responses" },
+        "log_path": { "$ref": "#/$defs/common/log_path" },
+        "broad_secret": { "$ref": "#/$defs/common/broad_secret" }
+      },
+      "not": {
+        "anyOf": [
+          { "required": ["rules", "methods"] },
+          { "required": ["rules", "paths"] },
+          { "required": ["rules", "git"] },
+          { "required": ["secret", "secrets"] },
+          { "required": ["target", "targets"] }
+        ]
+      }
+    }
+  }
+}
