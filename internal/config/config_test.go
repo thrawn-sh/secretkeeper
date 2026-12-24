@@ -94,8 +94,12 @@ func TestStrictYAML(test *testing.T) {
 		{header + "services:\n  - <<: {name: a}\n", "merge keys"},
 	}
 	for _, testCase := range testCases {
-		if got := parseErrorText(test, testCase.document); !strings.Contains(got, testCase.want) {
+		got := parseErrorText(test, testCase.document)
+		if !strings.Contains(got, testCase.want) {
 			test.Errorf("error %q does not contain %q", got, testCase.want)
+		}
+		if strings.Contains(got, "errors:") || strings.Contains(got, "config.") {
+			test.Errorf("error %q shows YAML library internals", got)
 		}
 	}
 }

@@ -10,7 +10,7 @@ import (
 	"regexp"
 	"strings"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // The raw file structure. Pointers distinguish "absent" (inherit) from an
@@ -161,10 +161,13 @@ func checkNode(node *yaml.Node, problems *[]string) {
 	}
 }
 
-// cleanYAMLError drops the "yaml: " prefix and internal type names.
+// cleanYAMLError drops the "yaml: " prefix, the summary line of grouped
+// errors and internal type names.
 func cleanYAMLError(yamlError error) error {
 	message := strings.ReplaceAll(yamlError.Error(), "yaml: ", "")
-	message = strings.TrimPrefix(message, "unmarshal errors:\n  ")
+	for _, summary := range []string{"unmarshal errors:\n  ", "construct errors:\n  ", "construct errors: "} {
+		message = strings.TrimPrefix(message, summary)
+	}
 	message = internalTypeName.ReplaceAllString(message, "")
 	return errors.New(message)
 }
