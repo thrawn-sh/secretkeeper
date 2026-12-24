@@ -105,3 +105,10 @@ func TestFingerprint(t *testing.T) {
 		t.Fatal("removal not detected")
 	}
 }
+
+func TestHealth(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"health", "-addr", "127.0.0.1:1"}, &stdout, &stderr); code != 1 {
+		t.Fatalf("unreachable: %d %q", code, stderr.String())
+	}
+}

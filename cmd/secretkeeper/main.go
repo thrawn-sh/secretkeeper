@@ -38,6 +38,7 @@ commands:
   serve   run the proxy (default config: $SECRETKEEPER_CONFIG or /etc/secretkeeper/config.yaml)
   check   validate a configuration and exit
   token   create an agent token and print it with its token_sha256
+  health  query the readiness endpoint (for container health checks)
   version print the version
 
 Run "secretkeeper <command> -h" for the flags of a command.
@@ -62,6 +63,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdCheck(args[1:], stdout, stderr)
 	case "serve":
 		return cmdServe(args[1:], stderr)
+	case "health":
+		return cmdHealth(args[1:], stderr)
 	case "-h", "--help", "help":
 		_, _ = io.WriteString(stdout, usage)
 		return 0
@@ -305,4 +308,33 @@ func healthHandler(srv *proxy.Server, m *metrics.Registry) http.Handler {
 		_, _ = m.WriteTo(w)
 	})
 	return mux
+}
+
+// cmdHealth asks the readiness endpoint; the image has no shell or curl.
+func cmdHealth(args []string, stderr io.Writer) int {
+	fs := flag.NewFlagSet("health", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	addr := fs.String("addr", "127.0.0.1:9090", "health listen address")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+*addr+"/readyz", nil)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "secretkeeper: invalid address")
+		return 2
+	}
+	client := &http.Client{Transport: &http.Transport{Proxy: nil}}
+	res, err := client.Do(req)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "secretkeeper: not reachable")
+		return 1
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		_, _ = fmt.Fprintf(stderr, "secretkeeper: not ready (%d)\n", res.StatusCode)
+		return 1
+	}
+	return 0
 }

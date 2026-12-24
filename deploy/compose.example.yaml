@@ -1,0 +1,64 @@
+# Example: an agent that can only reach the outside world through secretkeeper.
+#
+# The "agents" network is internal: containers in it have no route out.
+# secretkeeper is the only service in both networks, so egress is enforced by
+# the topology, without firewall rules. Run with podman compose (rootless).
+#
+#   secretkeeper token              # once per agent: token for the agent,
+#                               # token_sha256 for config.yaml
+#   AGENT_TOKEN=skp_… podman compose -f deploy/compose.example.yaml up
+
+services:
+  secretkeeper:
+    build:
+      context: ..
+      dockerfile: Containerfile
+    image: localhost/secretkeeper:dev
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      SECRETKEEPER_CONFIG: /etc/secretkeeper/config.yaml
+      # LOG_LEVEL: info
+      # LOG_LEVEL_UPSTREAM: debug
+    volumes:
+      - ./config.yaml:/etc/secretkeeper/config.yaml:ro
+    secrets:
+      - anthropic                 # /run/secrets/anthropic, referenced in config.yaml
+      - gitea
+    networks:
+      agents:
+        ipv4_address: 10.89.1.2
+      egress: {}
+    restart: unless-stopped
+
+  agent:
+    image: docker.io/library/debian:stable-slim
+    command: ["sleep", "infinity"]
+    environment:
+      # Claude Code: the base URL points at the proxy; the "API key" is the
+      # agent token, never the real key.
+      ANTHROPIC_BASE_URL: http://secretkeeper:8080/https/api.anthropic.com/443
+      ANTHROPIC_API_KEY: ${AGENT_TOKEN}
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+      # Everything else without secrets: CONNECT through the egress lists.
+      HTTPS_PROXY: http://agent:${AGENT_TOKEN}@secretkeeper:8080
+      NO_PROXY: secretkeeper
+    networks:
+      agents:
+        ipv4_address: 10.89.1.10  # matches agents.<name>.sources in config.yaml
+    depends_on: [secretkeeper]
+
+networks:
+  agents:
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.89.1.0/24
+  egress: {}
+
+secrets:
+  anthropic:
+    file: ./secrets/anthropic
+  gitea:
+    file: ./secrets/gitea

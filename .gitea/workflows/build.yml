@@ -1,6 +1,6 @@
 name: Build secretkeeper
 
-# Checks only: no image or binary is published yet.
+# Checks and an image build; nothing is published (no push, no release).
 
 on:
   push:
@@ -64,3 +64,21 @@ jobs:
           done
           sha256sum /tmp/build-a/secretkeeper /tmp/some/other/build-b/secretkeeper
           cmp /tmp/build-a/secretkeeper /tmp/some/other/build-b/secretkeeper
+
+  Image:
+    # skip what renovate repeats: its PRs and its fast-forward of main
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor == 'renovate') && !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'renovate/')) }}
+    runs-on: debian-stable
+    needs: [Go]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@main
+
+      # build only, so base image updates (renovate) are tested; never pushed
+      - name: Build image
+        uses: actions/build-image@main
+        with:
+          image: shadowhunt/secretkeeper
+          dockerfile: Containerfile
+          tags: ci
+          push: "false"
