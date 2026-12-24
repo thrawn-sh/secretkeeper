@@ -94,9 +94,9 @@ func TestGitSmartHTTP(test *testing.T) {
 	if !strings.Contains(testHarness.logs.String(), `"event":"security.git_ref_denied"`) || !strings.Contains(testHarness.logs.String(), `"ref":"refs/heads/main"`) {
 		test.Errorf("denied push not logged: %s", testHarness.logs.String())
 	}
-	mainRef, _ := git(bare, "rev-parse", "main")
-	agentRef, _ := git(bare, "rev-parse", "agent/feature")
-	if mainRef == agentRef {
+	mainReference, _ := git(bare, "rev-parse", "main")
+	agentReference, _ := git(bare, "rev-parse", "agent/feature")
+	if mainReference == agentReference {
 		test.Error("main was updated")
 	}
 

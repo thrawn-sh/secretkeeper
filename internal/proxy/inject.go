@@ -33,7 +33,7 @@ func inject(outgoing *http.Request, rule *config.Rule) {
 	query := outgoing.URL.RawQuery
 	for _, injection := range rule.Inject {
 		switch injection.Kind {
-		case config.InjectHeader, config.InjectWSSubprotocol:
+		case config.InjectHeader, config.InjectWebSocketSubprotocol:
 			outgoing.Header.Del(injection.Name)
 			outgoing.Header.Set(injection.Name, render(injection.Value))
 		case config.InjectBasic:

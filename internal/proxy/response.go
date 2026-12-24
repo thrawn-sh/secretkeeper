@@ -29,17 +29,17 @@ var errorUnsupportedEncoding = errors.New("unsupported content encoding")
 
 // modifyResponse rewrites redirect headers into proxy form and masks
 // secret values in headers and text bodies.
-func (server *Server) modifyResponse(response *http.Response, state *configurationState, runtime *ruleRuntime, rule *config.Rule, info *requestInfo) error {
+func (server *Server) modifyResponse(response *http.Response, state *configurationState, runtime *ruleRuntime, rule *config.Rule, details *requestDetails) error {
 	for _, headerName := range []string{"Location", "Content-Location"} {
 		if value := response.Header.Get(headerName); value != "" {
-			response.Header.Set(headerName, server.rewriteURL(value, state, runtime, rule, info))
+			response.Header.Set(headerName, server.rewriteURL(value, state, runtime, rule, details))
 		}
 	}
 	if links := response.Header.Values("Link"); len(links) > 0 {
 		response.Header.Del("Link")
 		for _, link := range links {
 			response.Header.Add("Link", rewriteLinks(link, func(linkURL string) string {
-				return server.rewriteURL(linkURL, state, runtime, rule, info)
+				return server.rewriteURL(linkURL, state, runtime, rule, details)
 			}))
 		}
 	}
@@ -47,10 +47,10 @@ func (server *Server) modifyResponse(response *http.Response, state *configurati
 	if runtime.redaction.Empty() {
 		return nil
 	}
-	server.redactHeaders(response.Header, runtime.redaction, info)
+	server.redactHeaders(response.Header, runtime.redaction, details)
 
 	if response.StatusCode == http.StatusSwitchingProtocols || response.StatusCode == http.StatusNoContent ||
-		response.StatusCode == http.StatusNotModified || info.method == http.MethodHead || !textual(response.Header.Get("Content-Type")) {
+		response.StatusCode == http.StatusNotModified || details.method == http.MethodHead || !textual(response.Header.Get("Content-Type")) {
 		return nil
 	}
 	body := response.Body
@@ -66,7 +66,7 @@ func (server *Server) modifyResponse(response *http.Response, state *configurati
 	default:
 		return errorUnsupportedEncoding
 	}
-	response.Body = redact.NewReader(body, runtime.redaction, func(counts redact.Counts) { server.reportRedacted(info, "body", counts) })
+	response.Body = redact.NewReader(body, runtime.redaction, func(counts redact.Counts) { server.reportRedacted(details, "body", counts) })
 	response.Header.Del("Content-Length")
 	response.Header.Del("Content-Md5")
 	response.Header.Del("Digest")
@@ -109,7 +109,7 @@ func textual(contentType string) bool {
 
 // redactHeaders drops headers whose name contains a secret and masks
 // values.
-func (server *Server) redactHeaders(header http.Header, set *redact.Set, info *requestInfo) {
+func (server *Server) redactHeaders(header http.Header, set *redact.Set, details *requestDetails) {
 	var names []string
 	for name := range header {
 		names = append(names, name)
@@ -118,33 +118,33 @@ func (server *Server) redactHeaders(header http.Header, set *redact.Set, info *r
 	for _, name := range names {
 		if counts := set.ContainsFold(name); counts != nil {
 			header.Del(name)
-			server.reportRedacted(info, "header_name", counts)
+			server.reportRedacted(details, "header_name", counts)
 			continue
 		}
 		values := header[name]
 		for index, value := range values {
 			if replaced, counts := set.ReplaceString(value); counts != nil {
 				values[index] = replaced
-				server.reportRedacted(info, name, counts)
+				server.reportRedacted(details, name, counts)
 			}
 		}
 	}
 }
 
-func (server *Server) reportRedacted(info *requestInfo, location string, counts redact.Counts) {
+func (server *Server) reportRedacted(details *requestDetails, location string, counts redact.Counts) {
 	if counts.Total() == 0 {
 		return
 	}
 	for _, name := range counts.Names() {
 		server.metrics.Add("secretkeeper_redacted_total", float64(counts[name]), "secret", name)
 		_ = server.logger.Log(logging.Security, slog.LevelWarn, "security.secret_redacted", "secret value masked in response",
-			append(info.attributes(), slog.String("secret", name), slog.String("location", location), slog.Int("count", counts[name]))...)
+			append(details.attributes(), slog.String("secret", name), slog.String("location", location), slog.Int("count", counts[name]))...)
 	}
 }
 
 // rewriteURL turns an upstream URL into proxy form when one of the agent's
 // rules reaches its target, and removes injected query parameters.
-func (server *Server) rewriteURL(raw string, state *configurationState, runtime *ruleRuntime, rule *config.Rule, info *requestInfo) string {
+func (server *Server) rewriteURL(raw string, state *configurationState, runtime *ruleRuntime, rule *config.Rule, details *requestDetails) string {
 	parsed, parseError := url.Parse(raw)
 	if parseError != nil {
 		return raw
@@ -158,14 +158,14 @@ func (server *Server) rewriteURL(raw string, state *configurationState, runtime 
 		strip(parsed)
 		return parsed.String()
 	}
-	scheme, host, port := info.requestTarget.Scheme, info.requestTarget.Host, info.requestTarget.Port
+	scheme, host, port := details.requestTarget.Scheme, details.requestTarget.Host, details.requestTarget.Port
 	switch {
 	case parsed.Scheme == "" && parsed.Host == "" && strings.HasPrefix(parsed.Path, "/"):
 		// absolute path on the same target
 	case parsed.Host != "":
 		linkScheme := parsed.Scheme
 		if linkScheme == "" {
-			linkScheme = info.requestTarget.Scheme
+			linkScheme = details.requestTarget.Scheme
 		}
 		switch linkScheme {
 		case "https", "http", "wss", "ws":
@@ -193,7 +193,7 @@ func (server *Server) rewriteURL(raw string, state *configurationState, runtime 
 				return parsed.String()
 			}
 		}
-		if !state.configuration.AgentReaches(info.agent, linkScheme, normalizedHost, linkPort) {
+		if !state.configuration.AgentReaches(details.agent, linkScheme, normalizedHost, linkPort) {
 			strip(parsed)
 			return parsed.String()
 		}
@@ -236,10 +236,10 @@ func rewriteLinks(value string, rewrite func(string) string) string {
 
 // upstreamError reduces an upstream error to a type and code; its Error()
 // text is never logged (it may contain URLs with injected secrets).
-func (server *Server) upstreamError(responseWriter http.ResponseWriter, info *requestInfo, failure error) {
+func (server *Server) upstreamError(responseWriter http.ResponseWriter, details *requestDetails, failure error) {
 	var ssrfError *SSRFError
 	if errors.As(failure, &ssrfError) {
-		server.deny(responseWriter, info, http.StatusForbidden, "security.ssrf_blocked", "ssrf_blocked", "target resolves to an address that is not allowed")
+		server.deny(responseWriter, details, http.StatusForbidden, "security.ssrf_blocked", "ssrf_blocked", "target resolves to an address that is not allowed")
 		return
 	}
 	status, event, reason := http.StatusBadGateway, "upstream.failed", "connect_failed"
@@ -271,9 +271,9 @@ func (server *Server) upstreamError(responseWriter http.ResponseWriter, info *re
 	case errors.As(failure, &networkError) && networkError.Timeout():
 		status, event, reason = http.StatusGatewayTimeout, "upstream.timeout", "timeout"
 	}
-	_ = server.logger.Log(logging.Upstream, slog.LevelWarn, event, "upstream request failed", append(info.attributes(), slog.String("reason", reason))...)
+	_ = server.logger.Log(logging.Upstream, slog.LevelWarn, event, "upstream request failed", append(details.attributes(), slog.String("reason", reason))...)
 	if status == 499 {
-		info.responseRecorder.status = 499 // nothing is sent, the client is gone
+		details.responseRecorder.status = 499 // nothing is sent, the client is gone
 		return
 	}
 	writeErrorResponse(responseWriter, status, reason, publicMessage(status))

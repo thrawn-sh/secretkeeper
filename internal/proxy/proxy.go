@@ -96,9 +96,9 @@ func (server *Server) Apply(configuration *config.Config) {
 // Ready reports whether a configuration is active.
 func (server *Server) Ready() bool { return server.current.Load() != nil }
 
-// requestInfo collects what the access line reports.
-type requestInfo struct {
-	id                   string
+// requestDetails collects what the access line reports.
+type requestDetails struct {
+	requestID            string
 	start                time.Time
 	agent                string
 	rule                 string
@@ -111,25 +111,25 @@ type requestInfo struct {
 	denied               bool
 }
 
-func (info *requestInfo) attributes() []slog.Attr {
-	attributes := []slog.Attr{slog.String("request_id", info.id), slog.String("method", info.method)}
-	if info.agent != "" {
-		attributes = append(attributes, slog.String("agent", info.agent))
+func (details *requestDetails) attributes() []slog.Attr {
+	attributes := []slog.Attr{slog.String("request_id", details.requestID), slog.String("method", details.method)}
+	if details.agent != "" {
+		attributes = append(attributes, slog.String("agent", details.agent))
 	}
-	if info.rule != "" {
-		attributes = append(attributes, slog.String("rule", info.rule))
+	if details.rule != "" {
+		attributes = append(attributes, slog.String("rule", details.rule))
 	}
-	if info.requestTarget.Host != "" {
-		attributes = append(attributes, slog.String("scheme", info.requestTarget.Scheme),
-			slog.String("host", info.requestTarget.Host), slog.Int("port", info.requestTarget.Port))
-		path := info.requestTarget.Path
-		if info.logPath != "" {
-			path = info.logPath
+	if details.requestTarget.Host != "" {
+		attributes = append(attributes, slog.String("scheme", details.requestTarget.Scheme),
+			slog.String("host", details.requestTarget.Host), slog.Int("port", details.requestTarget.Port))
+		path := details.requestTarget.Path
+		if details.logPath != "" {
+			path = details.logPath
 		}
 		if path != "" {
 			attributes = append(attributes, slog.String("path", path))
 		}
-		if keys := target.QueryKeys(info.requestTarget.RawQuery); len(keys) > 0 {
+		if keys := target.QueryKeys(details.requestTarget.RawQuery); len(keys) > 0 {
 			attributes = append(attributes, slog.Any("query_keys", keys))
 		}
 	}
@@ -138,12 +138,12 @@ func (info *requestInfo) attributes() []slog.Attr {
 
 // ServeHTTP implements http.Handler.
 func (server *Server) ServeHTTP(responseWriter http.ResponseWriter, request *http.Request) {
-	info := &requestInfo{id: logging.NewRequestID(), start: time.Now(), method: request.Method}
-	info.responseRecorder = &recorder{ResponseWriter: responseWriter}
-	info.requestBody = &countingReader{source: request.Body}
-	request.Body = info.requestBody
-	responseWriter = info.responseRecorder
-	responseWriter.Header().Set(RequestIDHeader, info.id)
+	details := &requestDetails{requestID: logging.NewRequestID(), start: time.Now(), method: request.Method}
+	details.responseRecorder = &recorder{ResponseWriter: responseWriter}
+	details.requestBody = &countingReader{source: request.Body}
+	request.Body = details.requestBody
+	responseWriter = details.responseRecorder
+	responseWriter.Header().Set(RequestIDHeader, details.requestID)
 
 	state := server.current.Load()
 	if state == nil {
@@ -153,7 +153,7 @@ func (server *Server) ServeHTTP(responseWriter http.ResponseWriter, request *htt
 	if !server.logger.Healthy() {
 		// Fail-closed: without a working audit log nothing is forwarded.
 		// The probe line tells whether the log works again.
-		if logError := server.logger.Log(logging.Security, slog.LevelWarn, "security.log_recovered", "log writable again after a write error", info.attributes()...); logError != nil {
+		if logError := server.logger.Log(logging.Security, slog.LevelWarn, "security.log_recovered", "log writable again after a write error", details.attributes()...); logError != nil {
 			writeErrorResponse(responseWriter, http.StatusServiceUnavailable, "log_unavailable", "proxy cannot log, request refused")
 			return
 		}
@@ -163,20 +163,20 @@ func (server *Server) ServeHTTP(responseWriter http.ResponseWriter, request *htt
 	identity := auth.Identify(request.Header, state.configuration.Agents)
 	switch {
 	case !identity.Found:
-		server.deny(responseWriter, info, http.StatusProxyAuthRequired, "security.auth_missing", "auth_missing", "no agent token")
+		server.deny(responseWriter, details, http.StatusProxyAuthRequired, "security.auth_missing", "auth_missing", "no agent token")
 		return
 	case identity.Agent == nil:
-		server.deny(responseWriter, info, http.StatusProxyAuthRequired, "security.auth_invalid", "auth_invalid", "unknown agent token")
+		server.deny(responseWriter, details, http.StatusProxyAuthRequired, "security.auth_invalid", "auth_invalid", "unknown agent token")
 		return
 	}
-	info.agent = identity.Agent.Name
+	details.agent = identity.Agent.Name
 	if remote, parseError := netip.ParseAddrPort(request.RemoteAddr); parseError != nil || !identity.Agent.AllowsSource(remote.Addr()) {
-		server.deny(responseWriter, info, http.StatusProxyAuthRequired, "security.source_mismatch", "source_mismatch", "token used from a source address that is not allowed")
+		server.deny(responseWriter, details, http.StatusProxyAuthRequired, "security.source_mismatch", "source_mismatch", "token used from a source address that is not allowed")
 		return
 	}
 
 	if request.Method == http.MethodConnect {
-		server.serveConnect(responseWriter, request, state, info)
+		server.serveConnect(responseWriter, request, state, details)
 		return
 	}
 
@@ -187,53 +187,53 @@ func (server *Server) ServeHTTP(responseWriter http.ResponseWriter, request *htt
 		if errors.As(parseError, &targetError) {
 			reason = targetError.Reason
 		}
-		server.deny(responseWriter, info, http.StatusBadRequest, "security.bad_target", reason, "request target not in proxy form or not normalized")
+		server.deny(responseWriter, details, http.StatusBadRequest, "security.bad_target", reason, "request target not in proxy form or not normalized")
 		return
 	}
-	info.requestTarget = requestTarget
+	details.requestTarget = requestTarget
 
-	match, denyReason := state.configuration.Match(config.Request{Agent: info.agent, Method: request.Method, Target: requestTarget})
+	match, denyReason := state.configuration.Match(config.Request{Agent: details.agent, Method: request.Method, Target: requestTarget})
 	if match == nil {
 		detail := "no rule allows this request"
 		if denyReason == config.DenyConflict {
 			detail = "two rules match equally"
 		}
-		server.deny(responseWriter, info, http.StatusForbidden, "security.no_rule", denyReason, detail)
+		server.deny(responseWriter, details, http.StatusForbidden, "security.no_rule", denyReason, detail)
 		return
 	}
-	info.rule = match.Rule.ID
+	details.rule = match.Rule.ID
 	if match.Rule.LogPathPrefix {
-		info.logPath = match.Prefix
+		details.logPath = match.Prefix
 	}
 	if match.Rule.UsesSecret() && !requestTarget.Secure() {
-		server.deny(responseWriter, info, http.StatusForbidden, "security.plain_with_secret", "plain_with_secret", "secrets are only sent over TLS")
+		server.deny(responseWriter, details, http.StatusForbidden, "security.plain_with_secret", "plain_with_secret", "secrets are only sent over TLS")
 		return
 	}
 
-	if match.GitOp == gitproto.ReceivePack {
-		if !server.checkPush(responseWriter, request, match, info) {
+	if match.GitOperation == gitproto.ReceivePack {
+		if !server.checkPush(responseWriter, request, match, details) {
 			return
 		}
 	}
 
-	server.forward(responseWriter, request, state, state.rules[match.Rule], match.Rule, info, identity.Header)
+	server.forward(responseWriter, request, state, state.rules[match.Rule], match.Rule, details, identity.Header)
 }
 
 // checkPush reads the ref updates of a push and rejects refs the rule
 // does not allow. The body is restored for forwarding.
-func (server *Server) checkPush(responseWriter http.ResponseWriter, request *http.Request, match *config.Match, info *requestInfo) bool {
+func (server *Server) checkPush(responseWriter http.ResponseWriter, request *http.Request, match *config.Match, details *requestDetails) bool {
 	if contentEncoding := request.Header.Get("Content-Encoding"); contentEncoding != "" && contentEncoding != "identity" {
-		server.deny(responseWriter, info, http.StatusForbidden, "security.git_ref_denied", "push_encoded", "compressed push requests cannot be checked")
+		server.deny(responseWriter, details, http.StatusForbidden, "security.git_ref_denied", "push_encoded", "compressed push requests cannot be checked")
 		return false
 	}
 	updates, consumed, readError := gitproto.ReadCommands(request.Body)
 	if readError != nil {
-		server.deny(responseWriter, info, http.StatusForbidden, "security.git_ref_denied", "push_unreadable", "push commands could not be read")
+		server.deny(responseWriter, details, http.StatusForbidden, "security.git_ref_denied", "push_unreadable", "push commands could not be read")
 		return false
 	}
 	for _, update := range updates {
-		if !match.Rule.Git.AllowsRef(update.Ref) {
-			server.deny(responseWriter, info, http.StatusForbidden, "security.git_ref_denied", "ref_not_allowed", "push to a ref that is not allowed", slog.String("ref", update.Ref))
+		if !match.Rule.Git.AllowsReference(update.Reference) {
+			server.deny(responseWriter, details, http.StatusForbidden, "security.git_ref_denied", "ref_not_allowed", "push to a ref that is not allowed", slog.String("ref", update.Reference))
 			return false
 		}
 	}
@@ -250,20 +250,20 @@ func (body *joinedBody) Close() error { return body.closer.Close() }
 
 // deny logs a security line and an access line (unless suppressed) and
 // answers with a generic JSON error.
-func (server *Server) deny(responseWriter http.ResponseWriter, info *requestInfo, status int, event, reason, detail string, extra ...slog.Attr) {
-	info.denied = true
+func (server *Server) deny(responseWriter http.ResponseWriter, details *requestDetails, status int, event, reason, detail string, extra ...slog.Attr) {
+	details.denied = true
 	server.metrics.Increment("secretkeeper_denied_total", "reason", reason)
-	key := info.agent + "|" + info.requestTarget.Authority() + "|" + reason
-	if server.logger.AllowDenial(key, slog.String("agent", info.agent), slog.String("reason", reason)) {
-		attributes := append(info.attributes(), slog.String("reason", reason), slog.String("detail", detail))
+	key := details.agent + "|" + details.requestTarget.Authority() + "|" + reason
+	if server.logger.AllowDenial(key, slog.String("agent", details.agent), slog.String("reason", reason)) {
+		attributes := append(details.attributes(), slog.String("reason", reason), slog.String("detail", detail))
 		attributes = append(attributes, extra...)
 		logError := server.logger.Log(logging.Security, slog.LevelWarn, event, detail, attributes...)
 		if logError != nil {
 			status, reason = http.StatusServiceUnavailable, "log_unavailable"
 		}
 		defer func() {
-			_ = server.logger.Log(logging.Access, slog.LevelInfo, "access.denied", "request denied", append(info.attributes(),
-				slog.Int("status", status), slog.String("reason", reason), slog.Int64("duration_ms", time.Since(info.start).Milliseconds()))...)
+			_ = server.logger.Log(logging.Access, slog.LevelInfo, "access.denied", "request denied", append(details.attributes(),
+				slog.Int("status", status), slog.String("reason", reason), slog.Int64("duration_ms", time.Since(details.start).Milliseconds()))...)
 		}()
 	}
 	if status == http.StatusProxyAuthRequired {
@@ -297,31 +297,31 @@ func writeErrorResponse(responseWriter http.ResponseWriter, status int, code, me
 }
 
 // forward sends the request upstream through the rule's transport.
-func (server *Server) forward(responseWriter http.ResponseWriter, request *http.Request, state *configurationState, runtime *ruleRuntime, rule *config.Rule, info *requestInfo, tokenHeader string) {
-	requestTarget := info.requestTarget
+func (server *Server) forward(responseWriter http.ResponseWriter, request *http.Request, state *configurationState, runtime *ruleRuntime, rule *config.Rule, details *requestDetails, tokenHeader string) {
+	requestTarget := details.requestTarget
 	server.metrics.Streams.Add(1)
 	defer server.metrics.Streams.Add(-1)
 	var upstreamStart time.Time
 
 	defer func() {
 		panicValue := recover()
-		status := info.responseRecorder.status
+		status := details.responseRecorder.status
 		if panicValue != nil {
 			status = 0 // aborted mid-stream
 		}
-		if info.denied { // logged by deny (SSRF found while dialing)
+		if details.denied { // logged by deny (SSRF found while dialing)
 			if panicValue != nil {
 				panic(panicValue)
 			}
 			return
 		}
-		server.metrics.Increment("secretkeeper_requests_total", "agent", info.agent, "rule", info.rule, "status", strconv.Itoa(status))
-		_ = server.logger.Log(logging.Access, slog.LevelInfo, "access.forwarded", "request forwarded", append(info.attributes(),
+		server.metrics.Increment("secretkeeper_requests_total", "agent", details.agent, "rule", details.rule, "status", strconv.Itoa(status))
+		_ = server.logger.Log(logging.Access, slog.LevelInfo, "access.forwarded", "request forwarded", append(details.attributes(),
 			slog.Int("status", status),
-			slog.Int64("bytes_in", info.requestBody.count),
-			slog.Int64("bytes_out", info.responseRecorder.bytes),
-			slog.Int64("duration_ms", time.Since(info.start).Milliseconds()),
-			slog.Int64("upstream_ms", info.upstreamMilliseconds),
+			slog.Int64("bytes_in", details.requestBody.count),
+			slog.Int64("bytes_out", details.responseRecorder.bytes),
+			slog.Int64("duration_ms", time.Since(details.start).Milliseconds()),
+			slog.Int64("upstream_ms", details.upstreamMilliseconds),
 		)...)
 		if panicValue != nil {
 			panic(panicValue)
@@ -356,14 +356,14 @@ func (server *Server) forward(responseWriter http.ResponseWriter, request *http.
 		FlushInterval: -1,
 		ErrorLog:      log.New(io.Discard, "", 0), // its messages may contain URLs with secrets
 		ModifyResponse: func(response *http.Response) error {
-			info.upstreamMilliseconds = time.Since(upstreamStart).Milliseconds()
-			return server.modifyResponse(response, state, runtime, rule, info)
+			details.upstreamMilliseconds = time.Since(upstreamStart).Milliseconds()
+			return server.modifyResponse(response, state, runtime, rule, details)
 		},
 		ErrorHandler: func(errorResponseWriter http.ResponseWriter, _ *http.Request, upstreamFailure error) {
 			if !upstreamStart.IsZero() {
-				info.upstreamMilliseconds = time.Since(upstreamStart).Milliseconds()
+				details.upstreamMilliseconds = time.Since(upstreamStart).Milliseconds()
 			}
-			server.upstreamError(errorResponseWriter, info, upstreamFailure)
+			server.upstreamError(errorResponseWriter, details, upstreamFailure)
 		},
 	}
 	reverseProxy.ServeHTTP(responseWriter, request)

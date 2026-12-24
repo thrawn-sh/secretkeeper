@@ -446,7 +446,7 @@ func TestInheritanceAndSecrets(test *testing.T) {
 	if workRule.Secrets[0].Name() != "work-gitea.api" {
 		test.Fatalf("secrets map name: %s", workRule.Secrets[0].Name())
 	}
-	if !configuration.Rules[2].Git.AllowsRef("refs/heads/agent/x") || configuration.Rules[2].Git.AllowsRef("refs/heads/main") {
+	if !configuration.Rules[2].Git.AllowsReference("refs/heads/agent/x") || configuration.Rules[2].Git.AllowsReference("refs/heads/main") {
 		test.Fatal("AllowsRef")
 	}
 	if len(configuration.Secrets) != 2 {

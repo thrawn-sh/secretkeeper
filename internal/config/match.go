@@ -18,10 +18,10 @@ type Request struct {
 
 // Match is the outcome of matching a request.
 type Match struct {
-	Rule   *Rule
-	Grant  *Grant // nil for git
-	GitOp  gitproto.Operation
-	Prefix string // the matched path or repo pattern, for log_path: prefix
+	Rule         *Rule
+	Grant        *Grant // nil for git
+	GitOperation gitproto.Operation
+	Prefix       string // the matched path or repo pattern, for log_path: prefix
 }
 
 // Deny reasons of Match.
@@ -125,15 +125,15 @@ func (rule *Rule) matchGit(operation gitproto.Operation, repository []string) (*
 	switch {
 	case operation.IsFetch() && !git.Fetch:
 		return nil, pathSpecificity{}, false
-	case operation.IsPush() && len(git.PushRefs) == 0:
+	case operation.IsPush() && len(git.PushReferences) == 0:
 		return nil, pathSpecificity{}, false
 	case !operation.IsFetch() && !operation.IsPush():
 		return nil, pathSpecificity{}, false
 	}
 	var best *RepoPattern
 	var bestSpecificity pathSpecificity
-	for index := range git.Repos {
-		repositoryPattern := &git.Repos[index]
+	for index := range git.Repositories {
+		repositoryPattern := &git.Repositories[index]
 		if !repositoryPattern.Match(repository) {
 			continue
 		}
@@ -146,7 +146,7 @@ func (rule *Rule) matchGit(operation gitproto.Operation, repository []string) (*
 	if best == nil {
 		return nil, pathSpecificity{}, false
 	}
-	return &Match{Rule: rule, GitOp: operation, Prefix: "/" + best.Text}, bestSpecificity, true
+	return &Match{Rule: rule, GitOperation: operation, Prefix: "/" + best.Text}, bestSpecificity, true
 }
 
 func comparePathSpecificity(first, second pathSpecificity) int {
@@ -161,10 +161,10 @@ func comparePathSpecificity(first, second pathSpecificity) int {
 	return 0
 }
 
-// AllowsRef reports whether a push may update the ref.
-func (git *Git) AllowsRef(ref string) bool {
-	for _, pattern := range git.PushRefs {
-		if matches, _ := path.Match(pattern, ref); matches {
+// AllowsReference reports whether a push may update the ref.
+func (git *Git) AllowsReference(reference string) bool {
+	for _, pattern := range git.PushReferences {
+		if matches, _ := path.Match(pattern, reference); matches {
 			return true
 		}
 	}

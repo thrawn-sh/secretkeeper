@@ -20,11 +20,11 @@ import (
 
 // serveConnect handles egress: a CONNECT tunnel without secrets. The
 // proxy only sees host and port; TLS stays end to end.
-func (server *Server) serveConnect(responseWriter http.ResponseWriter, request *http.Request, state *configurationState, info *requestInfo) {
+func (server *Server) serveConnect(responseWriter http.ResponseWriter, request *http.Request, state *configurationState, details *requestDetails) {
 	rawHost, portText, splitError := net.SplitHostPort(request.RequestURI)
 	port, portError := strconv.Atoi(portText)
 	if splitError != nil || portError != nil || port < 1 || port > 65535 || strconv.Itoa(port) != portText {
-		server.deny(responseWriter, info, http.StatusBadRequest, "security.egress_denied", "bad_port", "CONNECT target invalid")
+		server.deny(responseWriter, details, http.StatusBadRequest, "security.egress_denied", "bad_port", "CONNECT target invalid")
 		return
 	}
 	if net.ParseIP(rawHost) != nil && rawHost != "" && rawHost[0] != '[' && net.ParseIP(rawHost).To4() == nil {
@@ -32,30 +32,30 @@ func (server *Server) serveConnect(responseWriter http.ResponseWriter, request *
 	}
 	host, normalizeError := hostmatch.Normalize(rawHost)
 	if normalizeError != nil {
-		server.deny(responseWriter, info, http.StatusBadRequest, "security.egress_denied", "bad_host", "CONNECT target invalid")
+		server.deny(responseWriter, details, http.StatusBadRequest, "security.egress_denied", "bad_host", "CONNECT target invalid")
 		return
 	}
-	info.requestTarget = target.Target{Scheme: "connect", Host: host, Port: port}
+	details.requestTarget = target.Target{Scheme: "connect", Host: host, Port: port}
 
 	switch {
 	case state.configuration.ServiceHost(host):
-		server.deny(responseWriter, info, http.StatusForbidden, "security.egress_denied", "service_host", "host has a service rule; use the proxy URL form")
+		server.deny(responseWriter, details, http.StatusForbidden, "security.egress_denied", "service_host", "host has a service rule; use the proxy URL form")
 		return
 	case !state.configuration.EgressAllowed(host, port):
-		server.deny(responseWriter, info, http.StatusForbidden, "security.egress_denied", "not_allowed", "host not allowed for egress")
+		server.deny(responseWriter, details, http.StatusForbidden, "security.egress_denied", "not_allowed", "host not allowed for egress")
 		return
 	}
 
 	dialContext, cancel := context.WithTimeout(request.Context(), dialTimeout)
-	upstream, dialError := state.egress.DialContext(dialContext, "tcp", info.requestTarget.Authority())
+	upstream, dialError := state.egress.DialContext(dialContext, "tcp", details.requestTarget.Authority())
 	cancel()
 	if dialError != nil {
 		var ssrfError *SSRFError
 		if errors.As(dialError, &ssrfError) {
-			server.deny(responseWriter, info, http.StatusForbidden, "security.egress_denied", "private_target", "host resolves to an address that is not allowed")
+			server.deny(responseWriter, details, http.StatusForbidden, "security.egress_denied", "private_target", "host resolves to an address that is not allowed")
 			return
 		}
-		server.upstreamError(responseWriter, info, dialError)
+		server.upstreamError(responseWriter, details, dialError)
 		return
 	}
 	defer func() { _ = upstream.Close() }()
@@ -92,11 +92,11 @@ func (server *Server) serveConnect(responseWriter http.ResponseWriter, request *
 	}()
 	waitGroup.Wait()
 
-	server.metrics.Increment("secretkeeper_tunnels_total", "agent", info.agent)
-	_ = server.logger.Log(logging.Access, slog.LevelInfo, "access.tunneled", "tunnel closed", append(info.attributes(),
+	server.metrics.Increment("secretkeeper_tunnels_total", "agent", details.agent)
+	_ = server.logger.Log(logging.Access, slog.LevelInfo, "access.tunneled", "tunnel closed", append(details.attributes(),
 		slog.Int("status", http.StatusOK),
 		slog.Int64("bytes_in", bytesIn), slog.Int64("bytes_out", bytesOut),
-		slog.Int64("duration_ms", time.Since(info.start).Milliseconds()))...)
+		slog.Int64("duration_ms", time.Since(details.start).Milliseconds()))...)
 }
 
 func closeWrite(connection net.Conn) {

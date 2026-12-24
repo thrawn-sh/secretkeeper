@@ -95,7 +95,7 @@ func trimRepository(segments []string) []string {
 
 // RefUpdate is one command of a push.
 type RefUpdate struct {
-	OldObjectID, NewObjectID, Ref string
+	OldObjectID, NewObjectID, Reference string
 }
 
 // Delete reports whether the update deletes the ref.
@@ -171,7 +171,7 @@ func parseCommand(text string) (RefUpdate, error) {
 	if len(fields) != 3 || !isObjectID(fields[0]) || !isObjectID(fields[1]) || len(fields[0]) != len(fields[1]) || !strings.HasPrefix(fields[2], "refs/") {
 		return RefUpdate{}, fmt.Errorf("%w: bad command", ErrorMalformed)
 	}
-	return RefUpdate{OldObjectID: fields[0], NewObjectID: fields[1], Ref: fields[2]}, nil
+	return RefUpdate{OldObjectID: fields[0], NewObjectID: fields[1], Reference: fields[2]}, nil
 }
 
 func isObjectID(text string) bool {

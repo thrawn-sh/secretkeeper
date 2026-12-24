@@ -20,9 +20,9 @@ import (
 // MaxSize is the largest accepted secret file.
 const MaxSize = 64 << 10
 
-// ShortLen is the length below which a secret gets a load warning: short
+// ShortLength is the length below which a secret gets a load warning: short
 // values cause false positives when responses are redacted.
-const ShortLen = 8
+const ShortLength = 8
 
 // Value is a named secret. The zero value is empty and unnamed.
 type Value struct {

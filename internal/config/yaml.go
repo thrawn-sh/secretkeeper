@@ -84,9 +84,9 @@ type rawBasic struct {
 }
 
 type rawGit struct {
-	Repositories []string  `yaml:"repos"`
-	Fetch        *bool     `yaml:"fetch"`
-	PushRefs     *[]string `yaml:"push_refs"`
+	Repositories   []string  `yaml:"repos"`
+	Fetch          *bool     `yaml:"fetch"`
+	PushReferences *[]string `yaml:"push_refs"`
 }
 
 // yaml11Booleans are plain scalars that YAML 1.1 reads as booleans. They

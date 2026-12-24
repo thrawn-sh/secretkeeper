@@ -57,8 +57,8 @@ func TestReadCommands(test *testing.T) {
 		test.Fatal(readError)
 	}
 	want := []RefUpdate{
-		{OldObjectID: zeroObjectID, NewObjectID: objectIDA, Ref: "refs/heads/agent/x"},
-		{OldObjectID: objectIDA, NewObjectID: zeroObjectID, Ref: "refs/heads/agent/old"},
+		{OldObjectID: zeroObjectID, NewObjectID: objectIDA, Reference: "refs/heads/agent/x"},
+		{OldObjectID: objectIDA, NewObjectID: zeroObjectID, Reference: "refs/heads/agent/old"},
 	}
 	if !reflect.DeepEqual(updates, want) {
 		test.Fatalf("got %+v", updates)

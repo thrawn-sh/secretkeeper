@@ -466,8 +466,8 @@ func (loader *loader) loadSecret(where, name, secretPath string, into map[string
 		loader.addProblem(where, "%v", loadError)
 		return
 	}
-	if value.Length() < secret.ShortLen {
-		loader.addWarning(where, "secret %s is shorter than %d bytes; redaction may mask unrelated text", name, secret.ShortLen)
+	if value.Length() < secret.ShortLength {
+		loader.addWarning(where, "secret %s is shorter than %d bytes; redaction may mask unrelated text", name, secret.ShortLength)
 	}
 	into[key] = value
 	loader.secrets[name] = value
@@ -491,8 +491,8 @@ func isValidToken(text string) bool {
 	return true
 }
 
-func (loader *loader) addRule(where, service, id string, own *rawCommon, inherited effective, secrets map[string]*secret.Value, usedSecretKeys map[string]bool) {
-	rule := &Rule{ID: id, Service: service, agentSet: map[string]bool{}, RewriteResponses: true}
+func (loader *loader) addRule(where, service, ruleID string, own *rawCommon, inherited effective, secrets map[string]*secret.Value, usedSecretKeys map[string]bool) {
+	rule := &Rule{ID: ruleID, Service: service, agentSet: map[string]bool{}, RewriteResponses: true}
 
 	// agents
 	if inherited.agents == nil || len(*inherited.agents) == 0 {
@@ -664,7 +664,7 @@ func (loader *loader) compileInject(where string, list []rawInject, secrets map[
 			if rawEntry.Value != nil {
 				loader.addProblem(entryWhere, "ws_subprotocol takes its value directly, not value")
 			}
-			injection = Inject{Kind: InjectWSSubprotocol, Name: "Sec-Websocket-Protocol"}
+			injection = Inject{Kind: InjectWebSocketSubprotocol, Name: "Sec-Websocket-Protocol"}
 			injection.Value, templateError = loader.template(*rawEntry.WebSocketSubprotocol, secrets, usedSecretKeys)
 			if seenSubprotocol || seenHeader[injection.Name] {
 				loader.addProblem(entryWhere, "Sec-WebSocket-Protocol injected twice")
@@ -803,21 +803,21 @@ func (loader *loader) compileGrants(where string, common *rawCommon, rule *Rule)
 				loader.addProblem(where, "git.repos %q: %v", repositoryText, parseError)
 				continue
 			}
-			git.Repos = append(git.Repos, repositoryPattern)
+			git.Repositories = append(git.Repositories, repositoryPattern)
 		}
 		if common.Git.Fetch != nil {
 			git.Fetch = *common.Git.Fetch
 		}
-		if common.Git.PushRefs != nil {
-			for _, ref := range *common.Git.PushRefs {
-				if patternError := checkRefPattern(ref); patternError != nil {
-					loader.addProblem(where, "git.push_refs %q: %v", ref, patternError)
+		if common.Git.PushReferences != nil {
+			for _, reference := range *common.Git.PushReferences {
+				if patternError := checkReferencePattern(reference); patternError != nil {
+					loader.addProblem(where, "git.push_refs %q: %v", reference, patternError)
 					continue
 				}
-				git.PushRefs = append(git.PushRefs, ref)
+				git.PushReferences = append(git.PushReferences, reference)
 			}
 		}
-		if !git.Fetch && len(git.PushRefs) == 0 {
+		if !git.Fetch && len(git.PushReferences) == 0 {
 			loader.addProblem(where, "git grants nothing: set fetch: true or push_refs")
 		}
 		rule.Git = git
@@ -882,7 +882,7 @@ func parseRepoPattern(text string) (RepoPattern, error) {
 	return pattern, nil
 }
 
-func checkRefPattern(pattern string) error {
+func checkReferencePattern(pattern string) error {
 	if !strings.HasPrefix(pattern, "refs/") {
 		return errors.New("must start with refs/")
 	}
@@ -941,8 +941,8 @@ func grantsOverlap(first, second *Rule) string {
 		}
 	}
 	if first.Git != nil && second.Git != nil {
-		for _, firstRepository := range first.Git.Repos {
-			for _, secondRepository := range second.Git.Repos {
+		for _, firstRepository := range first.Git.Repositories {
+			for _, secondRepository := range second.Git.Repositories {
 				if strings.Join(firstRepository.Segments, "/") == strings.Join(secondRepository.Segments, "/") {
 					return "git repos " + firstRepository.Text
 				}

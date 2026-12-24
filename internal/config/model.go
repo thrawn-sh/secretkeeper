@@ -143,7 +143,7 @@ type InjectKind int
 const (
 	InjectHeader InjectKind = iota
 	InjectQuery
-	InjectWSSubprotocol
+	InjectWebSocketSubprotocol
 	InjectBasic
 )
 
@@ -239,9 +239,9 @@ func (pattern PathPattern) specificity() (segmentCount, literals, exact int) {
 
 // Git holds smart-HTTP permissions.
 type Git struct {
-	Repos    []RepoPattern
-	Fetch    bool
-	PushRefs []string // path.Match patterns
+	Repositories   []RepoPattern
+	Fetch          bool
+	PushReferences []string // path.Match patterns
 }
 
 // RepoPattern is a repository pattern ("org/*").
