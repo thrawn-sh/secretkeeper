@@ -194,6 +194,7 @@ The health listener (`listen.health`, default `:9090`) serves `/healthz`, `/read
 $> mise run image                # deploy/build-image.sh: localhost/secretkeeper:dev from HEAD
 $> mise run check-reproducible   # binary and image are bit-identical when rebuilt
 $> mise run check-artifacts      # no .git, names, e-mail addresses or home paths in the image
+$> mise run check-isolation      # real podman networks: the agent only gets out through secretkeeper
 ```
 - The image is built from `git archive` (committed files only) with all timestamps set to 0 and without the buildah version label, so the same revision gives the same image ID and the image does not record when it was built.
 - The base image is pinned by digest. The runtime image is `scratch` with only the static binary and the CA certificates: no shell, no packages. It runs as UID 65532 and has a health check (`secretkeeper health`).

@@ -56,3 +56,7 @@ run = "deploy/check-reproducible.sh"
 [tasks.check-artifacts]
 description = "No personal data in the image (needs podman, build it first)"
 run = "deploy/check-artifacts.sh"
+
+[tasks.check-isolation]
+description = "Agent isolation and proxy behavior with real podman networks (needs podman, build the image first)"
+run = "deploy/check-isolation.sh"
