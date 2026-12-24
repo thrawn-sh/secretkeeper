@@ -48,6 +48,9 @@ type Options struct {
 	RootCAs *x509.CertPool
 	// EgressPrivateCIDRs allows private CONNECT targets (tests only).
 	EgressPrivateCIDRs []netip.Prefix
+	// ClientHelloTimeout replaces how long a tunnel waits for the
+	// client's TLS ClientHello (tests); zero means 10 seconds.
+	ClientHelloTimeout time.Duration
 }
 
 // Server is the proxy handler for one configuration, fixed at New.
@@ -269,6 +272,17 @@ func (body *joinedBody) Close() error { return body.closer.Close() }
 // deny logs a security line and an access line (unless suppressed) and
 // answers with a generic JSON error.
 func (server *Server) deny(responseWriter http.ResponseWriter, details *requestDetails, status int, event, reason, detail string, extra ...slog.Attr) {
+	status, reason = server.logDenial(details, status, event, reason, detail, extra...)
+	if status == http.StatusProxyAuthRequired {
+		responseWriter.Header().Set("Proxy-Authenticate", `Basic realm="secretkeeper"`)
+	}
+	writeErrorResponse(responseWriter, status, reason, publicMessage(status))
+}
+
+// logDenial records a denial: metric, security line and access line
+// (unless suppressed). It returns the status and reason to answer with;
+// a failed security line turns them into 503 log_unavailable.
+func (server *Server) logDenial(details *requestDetails, status int, event, reason, detail string, extra ...slog.Attr) (int, string) {
 	details.denied = true
 	server.metrics.Increment("secretkeeper_denied_total", "reason", reason)
 	key := details.agent + "|" + details.requestTarget.Authority() + "|" + reason
@@ -284,10 +298,7 @@ func (server *Server) deny(responseWriter http.ResponseWriter, details *requestD
 				slog.Int("status", status), slog.String("reason", reason), slog.Int64("duration_ms", time.Since(details.start).Milliseconds()))...)
 		}()
 	}
-	if status == http.StatusProxyAuthRequired {
-		responseWriter.Header().Set("Proxy-Authenticate", `Basic realm="secretkeeper"`)
-	}
-	writeErrorResponse(responseWriter, status, reason, publicMessage(status))
+	return status, reason
 }
 
 func publicMessage(status int) string {

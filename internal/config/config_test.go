@@ -765,3 +765,52 @@ func TestEgressServiceHostWarning(test *testing.T) {
 		test.Errorf("warning for a host without service rule:\n%s", warnings)
 	}
 }
+
+// Targets and egress patterns allow only the four schemes and canonical
+// ports 1-65535.
+func TestSchemeAndPortValidation(test *testing.T) {
+	service := func(targetURL string) string {
+		return header + "services:\n  - name: a\n    agents: [personal]\n    target: \"" + targetURL + "\"\n    methods: [GET]\n    paths: [/]\n"
+	}
+	for _, targetURL := range []string{
+		"ftp://a.example.com:21",
+		"file://a.example.com:1",
+		"gopher://a.example.com:70",
+		"HTTPS://a.example.com:443",
+		"https//a.example.com:443",
+		"https://a.example.com:0",
+		"https://a.example.com:65536",
+		"https://a.example.com:0443",
+		"https://a.example.com:+443",
+		"https://a.example.com:-1",
+		"https://a.example.com:443x",
+		"https://a.example.com:",
+		"https://a.example.com",
+		"https://user@a.example.com:443",
+		"https://a.example.com:443/path",
+		"https://a.example.com:443?query",
+		"https://:443",
+	} {
+		parseErrorText(test, service(targetURL))
+	}
+	for _, targetURL := range []string{"https://a.example.com:443", "http://a.example.com:80", "wss://a.example.com:1", "ws://a.example.com:65535"} {
+		mustParse(test, strings.TrimPrefix(service(targetURL), header))
+	}
+
+	for _, pattern := range []string{
+		"a.example.com:0",
+		"a.example.com:65536",
+		"a.example.com:0443",
+		"a.example.com:+443",
+		"a.example.com:abc",
+		"a.example.com:",
+		"https://a.example.com",
+		"a.example.com/path",
+	} {
+		parseErrorText(test, header+"egress:\n  allow: [\""+pattern+"\"]\n"+sample)
+	}
+	configuration := mustParse(test, "egress:\n  allow: [\"a.example.com:1\", \"b.example.com:65535\"]\n"+sample)
+	if !configuration.EgressAllowed("a.example.com", 1) || !configuration.EgressAllowed("b.example.com", 65535) || configuration.EgressAllowed("a.example.com", 443) {
+		test.Fatal("explicit egress ports")
+	}
+}
