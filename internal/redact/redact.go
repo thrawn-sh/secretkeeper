@@ -80,11 +80,71 @@ func (setBuilder *builder) add(name, value string) {
 		strings.ToUpper(hex.EncodeToString(raw)),
 		url.QueryEscape(value),
 		url.PathEscape(value),
+		lowerPercentEscapes(url.QueryEscape(value)),
+		lowerPercentEscapes(url.PathEscape(value)),
 		string(jsonQuoted[1 : len(jsonQuoted)-1]),
+		jsonWithoutHTMLEscaping(value),
+		// PHP and Java escape "/" in JSON strings.
+		strings.ReplaceAll(jsonWithoutHTMLEscaping(value), "/", `\/`),
 	}
+	variants = append(variants, embeddedBase64(raw)...)
 	for _, variant := range variants {
 		setBuilder.patterns = append(setBuilder.patterns, pattern{name: name, bytes: []byte(variant)})
 	}
+}
+
+// minimumEmbeddedLength is the shortest base64 fragment used as a pattern;
+// shorter fragments would match unrelated data.
+const minimumEmbeddedLength = 12
+
+// embeddedBase64 returns the part of the base64 encoding that depends only
+// on the value, for each of the three positions the value can have
+// relative to the 3-byte groups of a longer encoded text (for example
+// "user:" + value, or a whole header block). The few characters at both
+// ends that mix in neighboring bytes are not part of the pattern.
+func embeddedBase64(raw []byte) []string {
+	var fragments []string
+	for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.URLEncoding} {
+		for offset := range 3 {
+			padded := append(make([]byte, offset), raw...)
+			encoded := encoding.EncodeToString(padded)
+			start := 0
+			if offset > 0 {
+				start = 4 // the first group contains the padding bytes
+			}
+			end := 4 * (len(padded) / 3) // only complete groups
+			if end-start >= minimumEmbeddedLength {
+				fragments = append(fragments, encoded[start:end])
+			}
+		}
+	}
+	return fragments
+}
+
+// lowerPercentEscapes writes %2F as %2f: both forms are valid.
+func lowerPercentEscapes(escaped string) string {
+	var builder strings.Builder
+	for index := 0; index < len(escaped); index++ {
+		if escaped[index] == '%' && index+2 < len(escaped) {
+			builder.WriteByte('%')
+			builder.WriteString(strings.ToLower(escaped[index+1 : index+3]))
+			index += 2
+			continue
+		}
+		builder.WriteByte(escaped[index])
+	}
+	return builder.String()
+}
+
+// jsonWithoutHTMLEscaping is the JSON string form without the \u003c-style
+// escapes of < > & that only Go adds by default.
+func jsonWithoutHTMLEscaping(value string) string {
+	var buffer bytes.Buffer
+	encoder := json.NewEncoder(&buffer)
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode(value)
+	quoted := strings.TrimSuffix(buffer.String(), "\n")
+	return quoted[1 : len(quoted)-1]
 }
 
 func (setBuilder *builder) build() *Set {

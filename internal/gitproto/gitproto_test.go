@@ -30,6 +30,11 @@ func TestClassify(test *testing.T) {
 		{"GET", "/org/repo.git/git-receive-pack", "", Dumb, "org/repo"},
 		{"GET", "/api/v1/repos", "", None, ""},
 		{"GET", "/info/refs", "service=git-upload-pack", None, ""},
+		// variants a server may route the same way
+		{"POST", "/org/repo.git/git-receive-pack/", "", ReceivePack, "org/repo"},
+		{"POST", "/org/repo.git/Git-Receive-Pack", "", ReceivePack, "org/repo"},
+		{"GET", "/org/repo.git/info/refs/", "service=git-receive-pack", InfoRefsReceive, "org/repo"},
+		{"GET", "/org/repo.git/INFO/Refs", "service=git-receive-pack", InfoRefsReceive, "org/repo"},
 	}
 	for _, testCase := range testCases {
 		operation, repository := Classify(testCase.method, splitPath(testCase.path), testCase.query)
@@ -93,6 +98,9 @@ func TestReadCommandsErrors(test *testing.T) {
 		{packetLine("garbage\n") + "0000", ErrorMalformed},
 		{packetLine(zeroObjectID + " " + objectIDB + "\n"), ErrorMalformed},
 		{packetLine("push-cert\x00caps\n") + "0000", ErrorUnsupported},
+		// git cuts the second line at the NUL and would update refs/heads/main
+		{packetLine(zeroObjectID+" "+objectIDA+" refs/heads/agent/x\x00caps\n") + packetLine(objectIDA+" "+objectIDB+" refs/heads/main\x00-agent\n") + "0000", ErrorMalformed},
+		{packetLine(zeroObjectID+" "+objectIDA+" refs/heads/a..b\n") + "0000", ErrorMalformed},
 		{packetLine(zeroObjectID+" "+objectIDA+" refs/heads/x\n") + strings.Repeat(packetLine(strings.Repeat("s", 60000)), 20), ErrorMalformed},
 	}
 	for index, testCase := range testCases {
@@ -103,5 +111,20 @@ func TestReadCommandsErrors(test *testing.T) {
 	large := bytes.Repeat([]byte(packetLine("shallow "+objectIDA+"\n")), MaxCommands/50)
 	if _, _, readError := ReadCommands(bytes.NewReader(large)); !errors.Is(readError, ErrorTooLarge) && !errors.Is(readError, ErrorMalformed) {
 		test.Errorf("large: %v", readError)
+	}
+}
+
+func TestValidReference(test *testing.T) {
+	for reference, want := range map[string]bool{
+		"refs/heads/agent/x": true, "refs/heads/feature-1.2": true,
+		"refs/heads/a..b": false, "refs/heads/x.lock": false, "refs/heads/.hidden": false, "refs/heads/x/": false,
+		"refs/heads/x.": false, "refs/heads/a b": false, "refs/heads/a~1": false, "refs/heads/a^": false,
+		"refs/heads/a:b": false, "refs/heads/a?": false, "refs/heads/a*": false, "refs/heads/a[": false,
+		"refs/heads/a\\b": false, "refs/heads/a@{1}": false, "refs//heads": false, "refs/heads/a\x00b": false,
+		"refs/heads/a\tb": false,
+	} {
+		if got := ValidReference(reference); got != want {
+			test.Errorf("ValidReference(%q) = %v", reference, got)
+		}
 	}
 }

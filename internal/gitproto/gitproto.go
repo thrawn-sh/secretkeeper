@@ -47,9 +47,18 @@ func (operation Operation) IsPush() bool {
 //
 // Any request that looks like git, including with an unexpected method,
 // is classified, so that only git rules can allow it.
+//
+// Servers differ in how they route paths: some drop a trailing slash, some
+// ignore case. The suffixes are therefore matched without trailing empty
+// segments and case-insensitively, so such a variant is still recognized
+// as git and cannot slip past the git rules.
 func Classify(method string, segments []string, rawQuery string) (Operation, []string) {
+	for len(segments) > 0 && segments[len(segments)-1] == "" {
+		segments = segments[:len(segments)-1]
+	}
 	count := len(segments)
-	if count >= 3 && segments[count-2] == "info" && segments[count-1] == "refs" {
+	lastSegment := func(offset int) string { return strings.ToLower(segments[count-offset]) }
+	if count >= 3 && lastSegment(2) == "info" && lastSegment(1) == "refs" {
 		repository := trimRepository(segments[:count-2])
 		query, parseError := url.ParseQuery(rawQuery)
 		if parseError != nil {
@@ -69,7 +78,7 @@ func Classify(method string, segments []string, rawQuery string) (Operation, []s
 		}
 	}
 	if count >= 2 {
-		switch segments[count-1] {
+		switch lastSegment(1) {
 		case "git-upload-pack":
 			if method != "POST" {
 				return Dumb, trimRepository(segments[:count-1])
@@ -150,6 +159,10 @@ func ReadCommands(body io.Reader) ([]RefUpdate, []byte, error) {
 		if first {
 			text, _, _ = strings.Cut(text, "\x00") // capabilities
 			first = false
+		} else if strings.Contains(text, "\x00") {
+			// git cuts every line at a NUL; the ref name it uses would
+			// differ from the one checked here.
+			return nil, nil, fmt.Errorf("%w: NUL in command", ErrorMalformed)
 		}
 		if strings.HasPrefix(text, "push-cert") {
 			return nil, nil, ErrorUnsupported
@@ -171,6 +184,9 @@ func parseCommand(text string) (RefUpdate, error) {
 	if len(fields) != 3 || !isObjectID(fields[0]) || !isObjectID(fields[1]) || len(fields[0]) != len(fields[1]) || !strings.HasPrefix(fields[2], "refs/") {
 		return RefUpdate{}, fmt.Errorf("%w: bad command", ErrorMalformed)
 	}
+	if !ValidReference(fields[2]) {
+		return RefUpdate{}, fmt.Errorf("%w: invalid ref name", ErrorMalformed)
+	}
 	return RefUpdate{OldObjectID: fields[0], NewObjectID: fields[1], Reference: fields[2]}, nil
 }
 
@@ -181,6 +197,29 @@ func isObjectID(text string) bool {
 	for index := 0; index < len(text); index++ {
 		character := text[index]
 		if (character < '0' || character > '9') && (character < 'a' || character > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidReference applies the rules of git check-ref-format: no control
+// characters, space, ~ ^ : ? * [ or backslash, no "..", "@{" or "//", no
+// component starting with "." or ending with ".lock", not ending with "/"
+// or ".".
+func ValidReference(reference string) bool {
+	if reference == "" || reference == "@" || strings.HasSuffix(reference, "/") || strings.HasSuffix(reference, ".") ||
+		strings.Contains(reference, "..") || strings.Contains(reference, "@{") || strings.Contains(reference, "//") {
+		return false
+	}
+	for index := 0; index < len(reference); index++ {
+		character := reference[index]
+		if character < 0x20 || character == 0x7f || strings.IndexByte(" ~^:?*[\\", character) >= 0 {
+			return false
+		}
+	}
+	for _, component := range strings.Split(reference, "/") {
+		if strings.HasPrefix(component, ".") || strings.HasSuffix(component, ".lock") {
 			return false
 		}
 	}

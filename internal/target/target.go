@@ -172,11 +172,11 @@ func (requestTarget *Target) decodePath() error {
 		}
 		isSeparator := func(character rune) bool { return character == '/' || character == '\\' }
 		for _, piece := range strings.FieldsFunc(segment, isSeparator) {
-			if piece == "." || piece == ".." {
+			if isDotSegment(piece) {
 				return fail(ReasonDotSegment)
 			}
 		}
-		if segment == "." || segment == ".." {
+		if isDotSegment(segment) {
 			return fail(ReasonDotSegment)
 		}
 		segments[index] = segment
@@ -220,4 +220,12 @@ func QueryKeys(rawQuery string) []string {
 	}
 	slices.Sort(keys)
 	return keys
+}
+
+// isDotSegment reports "." and "..", also with path parameters: servers
+// based on Tomcat remove ";…" from a segment before resolving dot
+// segments, so "..;x" goes up a level there.
+func isDotSegment(segment string) bool {
+	withoutParameters, _, _ := strings.Cut(segment, ";")
+	return withoutParameters == "." || withoutParameters == ".."
 }

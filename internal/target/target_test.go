@@ -91,6 +91,10 @@ func TestParseRejects(test *testing.T) {
 		{"/https/example.com/443/a/..%2Fadmin", ReasonDotSegment},
 		{"/https/example.com/443/a/..%5Cadmin", ReasonDotSegment},
 		{"/https/example.com/443/..", ReasonDotSegment},
+		{"/https/example.com/443/v1/..;/admin", ReasonDotSegment},
+		{"/https/example.com/443/v1/..;jsessionid=1/admin", ReasonDotSegment},
+		{"/https/example.com/443/v1/%2e%2e%3b/admin", ReasonDotSegment},
+		{"/https/example.com/443/v1/.;/admin", ReasonDotSegment},
 		{"/https/example.com/443/a//b", ReasonEmptySegment},
 		{"/https/example.com/443//", ReasonEmptySegment},
 		{"/https/example.com/443/a%zz", ReasonEscape},
@@ -135,7 +139,7 @@ func FuzzParse(fuzzTarget *testing.F) {
 		for _, segment := range parsed.Segments {
 			isSeparator := func(character rune) bool { return character == '/' || character == '\\' }
 			for _, piece := range strings.FieldsFunc(segment, isSeparator) {
-				if piece == "." || piece == ".." {
+				if withoutParameters, _, _ := strings.Cut(piece, ";"); withoutParameters == "." || withoutParameters == ".." {
 					test.Fatalf("dot segment in %q", requestURI)
 				}
 			}

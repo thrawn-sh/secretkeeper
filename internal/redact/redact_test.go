@@ -31,6 +31,8 @@ func TestVariants(test *testing.T) {
 		hex.EncodeToString(raw),
 		strings.ToUpper(hex.EncodeToString(raw)),
 		"cAnArY-9x%2FZ%2Bq%3D2",
+		"cAnArY-9x%2fZ%2bq%3d2",
+		`cAnArY-9x\/Z+q=2`,
 		base64.StdEncoding.EncodeToString([]byte("user:" + canary)),
 	} {
 		input := "before " + variant + " after"
@@ -41,6 +43,21 @@ func TestVariants(test *testing.T) {
 	}
 	if output, counts := set.ReplaceString("nothing here"); output != "nothing here" || counts != nil {
 		test.Errorf("no match: %q %v", output, counts)
+	}
+}
+
+func TestEmbeddedBase64(test *testing.T) {
+	set := NewSet([]*secret.Value{secret.New("api", []byte("embedded-secret-value-123"))})
+	for _, prefix := range []string{"", "x", "xy", "Authorization: token ", "some header block\r\n"} {
+		encoded := base64.StdEncoding.EncodeToString([]byte(prefix + "embedded-secret-value-123" + "\r\nmore"))
+		output, counts := set.ReplaceString(encoded)
+		if counts["api"] == 0 {
+			test.Errorf("prefix %q: not found in %q", prefix, encoded)
+		}
+		// What is left must not decode to more than a few bytes of the value.
+		if strings.Contains(output, base64.StdEncoding.EncodeToString([]byte("secret"))[:6]) {
+			test.Errorf("prefix %q: middle of the value left in %q", prefix, output)
+		}
 	}
 }
 

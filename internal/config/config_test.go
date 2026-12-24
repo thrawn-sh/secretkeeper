@@ -390,6 +390,10 @@ func TestMatch(test *testing.T) {
 		{"work", "GET", "/https/git.example.com/443/api/v1/repos", "work-gitea", ""},
 		{"work", "DELETE", "/https/git.example.com/443/anything", "work-gitea", ""},
 		{"work", "GET", "/https/git.example.com/443/org/repo.git/info/refs?service=git-upload-pack", "", DenyNoRule},
+		// a broad rule never covers a push, whatever the spelling
+		{"work", "POST", "/https/git.example.com/443/org/repo.git/git-receive-pack/", "", DenyNoRule},
+		{"work", "POST", "/https/git.example.com/443/org/repo.git/GIT-RECEIVE-PACK", "", DenyNoRule},
+		{"personal", "POST", "/https/git.example.com/443/org/repo.git/git-receive-pack/", "gitea/git", ""},
 		{"work", "GET", "/https/a.example.com/443/x", "", DenyNoRule},
 		{"nobody", "GET", "/https/a.example.com/443/x", "", DenyNoRule},
 	}
