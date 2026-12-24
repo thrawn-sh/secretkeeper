@@ -15,14 +15,17 @@ import (
 // Config is a validated, compiled configuration. It is immutable once
 // loaded; changes take effect only after a restart.
 type Config struct {
-	Listen       Listen
-	Log          Log
-	Agents       []*Agent // sorted by name
-	Egress       Egress
-	Rules        []*Rule           // in file order
-	Secrets      []*secret.Value   // all loaded secrets, sorted by name
-	Warnings     []string          // non-fatal findings, logged at load
-	agentsByName map[string]*Agent // lookup only, never iterated
+	Listen  Listen
+	Log     Log
+	Agents  []*Agent // sorted by name
+	Egress  Egress
+	Rules   []*Rule         // in file order
+	Secrets []*secret.Value // all loaded secrets, sorted by name
+	// SecretEnvironment names the environment variables secrets were read
+	// from ("env:NAME"); serve removes them from its environment.
+	SecretEnvironment []string
+	Warnings          []string          // non-fatal findings, logged at load
+	agentsByName      map[string]*Agent // lookup only, never iterated
 }
 
 // Listen holds the listen addresses; an empty Health disables it.

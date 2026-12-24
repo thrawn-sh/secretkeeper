@@ -69,7 +69,7 @@ Global: `version`, `listen`, `log`, `agents`, `egress`. Everything about a servi
 | `name` | ✓ | ✓ | required; logged as `service/rule` |
 | `agents` | ✓ | ✓ | agents that may use it |
 | `target` / `targets` | ✓ | ✓ | `scheme://host:port`, host exact, `*.domain` or `**.domain` |
-| `secret` / `secrets` | ✓ | – | path to a secret file; several: `secrets: {api: …}` used as `{secret.api}` |
+| `secret` / `secrets` | ✓ | – | path to a secret file or `env:NAME`; several: `secrets: {api: …}` used as `{secret.api}` |
 | `inject` | ✓ | ✓ | what is injected; `inject: []` explicitly injects nothing |
 | `private_cidrs` | ✓ | ✓ | private target addresses that are allowed |
 | `ca_file` | ✓ | ✓ | PEM file with the CAs for this target instead of the system roots |
@@ -106,6 +106,8 @@ Never into request bodies or websocket frames: on hosts where the agent writes c
 **Egress.** `CONNECT` tunnels without secrets, TLS stays end to end. Patterns like `target` hosts, port 443 unless given (`example.com:8443`). Always denied: private addresses and hosts that have a service rule, which must use the proxy URL form.
 
 **Secret files** are read with symlinks followed (podman secrets), at most 64 KiB, one trailing line end removed; CR, LF or NUL inside are errors.
+
+**Secrets from the environment:** `secret: env:ANTHROPIC_KEY` reads the variable instead of a file, with the same checks; unset or empty is an error. `secretkeeper serve` removes these variables from its environment after loading. Files are preferable: environment variables show up in `podman inspect`, compose files and `.env` files, and the kernel keeps the start environment readable in `/proc/<pid>/environ` for the same user. A file literally named `env:…` is written `./env:…`.
 
 **No reload.** The configuration, secret files and CA files are read once at start. Changes, including a revoked agent token or a rotated secret, take effect after a restart (`podman restart secretkeeper`); run `secretkeeper check` first. There is no management API: the files are the only source of the configuration.
 

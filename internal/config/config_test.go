@@ -522,3 +522,61 @@ func TestAgentSources(test *testing.T) {
 		test.Error("no sources means any")
 	}
 }
+
+func TestEnvironmentSecrets(test *testing.T) {
+	services := `services:
+  - name: api
+    agents: [personal]
+    target: "https://api.example.com:443"
+    secret: env:API_KEY
+    inject: [{header: X-Key, value: "{secret}"}]
+    methods: [GET]
+    paths: [/]
+  - name: multi
+    agents: [personal]
+    target: "https://multi.example.com:443"
+    secrets: {first: env:API_KEY, second: ./env:file}
+    inject: [{header: X-First, value: "{secret.first}"}, {header: X-Second, value: "{secret.second}"}]
+    methods: [GET]
+    paths: [/]
+`
+	environment := map[string]string{"API_KEY": "environment-secret-value\n", "EMPTY": "", "BROKEN": "a\nb"}
+	options := fakeOptions()
+	options.LookupEnvironment = func(variable string) (string, bool) {
+		value, found := environment[variable]
+		return value, found
+	}
+	configuration, loadError := Parse([]byte(header+services), "/etc/secretkeeper", options)
+	if loadError != nil {
+		test.Fatal(loadError)
+	}
+	if value := configuration.Rules[0].Secrets[0]; value.Name() != "api" || value.Reveal() != "environment-secret-value" {
+		test.Fatalf("env secret: %s", value.Name())
+	}
+	second := configuration.Rules[1].Secrets[1]
+	if second.Name() != "multi.second" || second.Reveal() != "value-env:file-long" {
+		test.Fatalf("./env: must be a file: %s", second.Name())
+	}
+	if strings.Join(configuration.SecretEnvironment, ",") != "API_KEY" {
+		test.Fatalf("secret environment: %v", configuration.SecretEnvironment)
+	}
+
+	for reference, want := range map[string]string{
+		"env:MISSING":  "environment variable is not set: MISSING",
+		"env:EMPTY":    "secret is empty",
+		"env:BROKEN":   "CR, LF or NUL",
+		"env:":         `invalid environment variable name ""`,
+		"env:1ABC":     "invalid environment variable name",
+		"env:API-KEY":  "invalid environment variable name",
+		"env:API_KEY ": "invalid environment variable name",
+	} {
+		broken := strings.Replace(services, "secret: env:API_KEY", "secret: \""+reference+"\"", 1)
+		_, parseError := Parse([]byte(header+broken), "/etc/secretkeeper", options)
+		if parseError == nil || !strings.Contains(parseError.Error(), want) {
+			test.Errorf("%s: %v", reference, parseError)
+		}
+		if parseError != nil && strings.Contains(parseError.Error(), "a\nb") {
+			test.Errorf("%s: error contains the value", reference)
+		}
+	}
+}

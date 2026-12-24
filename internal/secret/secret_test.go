@@ -91,3 +91,38 @@ func TestLoad(test *testing.T) {
 		test.Fatalf("missing file: %v", loadError)
 	}
 }
+
+func TestFromEnvironment(test *testing.T) {
+	environment := map[string]string{
+		"PLAIN": "abc123def", "LF": "abc123def\n", "EMPTY": "", "INNER": "abc\ndef",
+		"LARGE": strings.Repeat("a", MaxSize+1),
+	}
+	lookup := func(variable string) (string, bool) {
+		value, found := environment[variable]
+		return value, found
+	}
+	testCases := []struct {
+		variable  string
+		want      string
+		wantError error
+	}{
+		{"PLAIN", "abc123def", nil},
+		{"LF", "abc123def", nil},
+		{"EMPTY", "", ErrorEmpty},
+		{"INNER", "", ErrorControlCharacter},
+		{"LARGE", "", ErrorTooLarge},
+		{"MISSING", "", ErrorNotSet},
+	}
+	for _, testCase := range testCases {
+		secretValue, loadError := FromEnvironment("name", testCase.variable, lookup)
+		if !errors.Is(loadError, testCase.wantError) {
+			test.Fatalf("%s: error = %v, want %v", testCase.variable, loadError, testCase.wantError)
+		}
+		if loadError == nil && (secretValue.Reveal() != testCase.want || secretValue.Name() != "name") {
+			test.Fatalf("%s: wrong value", testCase.variable)
+		}
+		if loadError != nil && strings.Contains(loadError.Error(), "abc") {
+			test.Fatalf("%s: error contains the value: %v", testCase.variable, loadError)
+		}
+	}
+}

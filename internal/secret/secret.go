@@ -91,12 +91,31 @@ func (secretValue *Value) MarshalText() ([]byte, error) { return []byte(secretVa
 // LogValue implements slog.LogValuer.
 func (secretValue *Value) LogValue() slog.Value { return slog.StringValue(secretValue.redacted()) }
 
-// Errors returned by Load. They never contain the value.
+// Errors returned by Load and FromEnvironment. They never contain the
+// value.
 var (
-	ErrorTooLarge         = errors.New("secret file larger than 64 KiB")
-	ErrorEmpty            = errors.New("secret file is empty")
+	ErrorTooLarge         = errors.New("secret larger than 64 KiB")
+	ErrorEmpty            = errors.New("secret is empty")
 	ErrorControlCharacter = errors.New("secret contains CR, LF or NUL")
+	ErrorNotSet           = errors.New("environment variable is not set")
 )
+
+// FromEnvironment reads a secret from an environment variable, through
+// lookupEnvironment (os.LookupEnv outside tests). The same rules as for
+// files apply: one trailing line end is removed; CR, LF or NUL elsewhere,
+// an empty value or one over MaxSize are errors.
+func FromEnvironment(name, variable string, lookupEnvironment func(string) (string, bool)) (*Value, error) {
+	text, found := lookupEnvironment(variable)
+	if !found {
+		return nil, fmt.Errorf("secret %q: %w: %s", name, ErrorNotSet, variable)
+	}
+	if len(text) > MaxSize {
+		return nil, fmt.Errorf("secret %q: %w", name, ErrorTooLarge)
+	}
+	data := []byte(text)
+	defer clear(data)
+	return parse(name, data)
+}
 
 // Load reads a secret file (symlinks are followed, as podman secrets are
 // symlinks). One trailing line end is removed; CR, LF or NUL elsewhere,

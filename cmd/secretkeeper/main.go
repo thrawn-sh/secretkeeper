@@ -125,6 +125,12 @@ func commandServe(arguments []string, standardError io.Writer) int {
 		_, _ = fmt.Fprintln(standardError, loadError)
 		return 1
 	}
+	// Secrets from the environment are loaded; drop them from the
+	// environment so nothing inherits or reads them later. The copy the
+	// kernel keeps (/proc/<pid>/environ) cannot be changed from here.
+	for _, variable := range configuration.SecretEnvironment {
+		_ = os.Unsetenv(variable)
+	}
 	logger, loggerError := newLogger(configuration, os.Stdout)
 	if loggerError != nil {
 		_, _ = fmt.Fprintln(standardError, "secretkeeper:", loggerError)

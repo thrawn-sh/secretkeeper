@@ -27,6 +27,9 @@ import (
 type Options struct {
 	// LoadSecret reads a secret file; nil means secret.Load.
 	LoadSecret func(name, path string) (*secret.Value, error)
+	// LookupEnvironment reads environment variables for "env:" secrets;
+	// nil means os.LookupEnv.
+	LookupEnvironment func(variable string) (string, bool)
 	// ReadFile reads other files (ca_file); nil means os.ReadFile.
 	ReadFile func(path string) ([]byte, error)
 }
@@ -68,6 +71,9 @@ func Parse(data []byte, baseDirectory string, options Options) (*Config, error) 
 	}
 	if options.ReadFile == nil {
 		options.ReadFile = os.ReadFile
+	}
+	if options.LookupEnvironment == nil {
+		options.LookupEnvironment = os.LookupEnv
 	}
 	var raw rawConfig
 	if decodeError := decodeStrict(data, &raw); decodeError != nil {
@@ -457,7 +463,20 @@ func (loader *loader) loadSecret(where, name, secretPath string, into map[string
 		loader.addProblem(where, "secret path is empty")
 		return
 	}
-	value, loadError := loader.options.LoadSecret(name, loader.resolvePath(secretPath))
+	var value *secret.Value
+	var loadError error
+	if variable, isEnvironment := strings.CutPrefix(secretPath, environmentPrefix); isEnvironment {
+		if !isEnvironmentVariableName(variable) {
+			loader.addProblem(where, "secret %s: invalid environment variable name %q", name, variable)
+			return
+		}
+		value, loadError = secret.FromEnvironment(name, variable, loader.options.LookupEnvironment)
+		if loadError == nil && !slices.Contains(loader.configuration.SecretEnvironment, variable) {
+			loader.configuration.SecretEnvironment = append(loader.configuration.SecretEnvironment, variable)
+		}
+	} else {
+		value, loadError = loader.options.LoadSecret(name, loader.resolvePath(secretPath))
+	}
 	if loadError != nil {
 		loader.addProblem(where, "%v", loadError)
 		return
@@ -467,6 +486,25 @@ func (loader *loader) loadSecret(where, name, secretPath string, into map[string
 	}
 	into[key] = value
 	loader.secrets[name] = value
+}
+
+// environmentPrefix marks a secret read from an environment variable
+// instead of a file ("env:NAME"); a file of that name is written "./env:…".
+const environmentPrefix = "env:"
+
+// isEnvironmentVariableName accepts POSIX names: letters, digits and
+// underscores, not starting with a digit.
+func isEnvironmentVariableName(text string) bool {
+	if text == "" || (text[0] >= '0' && text[0] <= '9') {
+		return false
+	}
+	for index := 0; index < len(text); index++ {
+		character := text[index]
+		if character != '_' && (character < 'A' || character > 'Z') && (character < 'a' || character > 'z') && (character < '0' || character > '9') {
+			return false
+		}
+	}
+	return true
 }
 
 var deniedHeaders = map[string]bool{
