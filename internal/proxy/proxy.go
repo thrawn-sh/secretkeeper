@@ -20,7 +20,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"code.shadowhunt.de/open-source/secretkeeper/internal/auth"
@@ -50,15 +49,14 @@ type Options struct {
 	EgressPrivateCIDRs []netip.Prefix
 }
 
-// Server is the proxy handler. Apply a configuration before serving.
+// Server is the proxy handler for one configuration, fixed at New.
 type Server struct {
 	logger       *logging.Logger
 	metrics      *metrics.Registry
 	options      Options
 	ownAddresses []netip.Addr
-	current      atomic.Pointer[configurationState]
-	// limiter counts open requests per agent; it outlives reloads, so a
-	// new limit applies to the requests already open.
+	state        *configurationState // fixed at New, no reload
+	// limiter counts open requests per agent.
 	limiter concurrencyLimiter
 }
 
@@ -74,37 +72,25 @@ type ruleRuntime struct {
 	injectedQuery []string // injected query parameters
 }
 
-// New returns a Server.
-func New(logger *logging.Logger, registry *metrics.Registry, options Options) *Server {
-	return &Server{logger: logger, metrics: registry, options: options, ownAddresses: ownAddresses()}
-}
-
-// Apply switches to a new configuration atomically. Requests in flight
-// finish with the old one; its idle connections are closed.
-func (server *Server) Apply(configuration *config.Config) {
+// New returns a Server for configuration. A changed configuration needs
+// a restart; there is no reload.
+func New(logger *logging.Logger, registry *metrics.Registry, configuration *config.Config, options Options) *Server {
+	server := &Server{logger: logger, metrics: registry, options: options, ownAddresses: ownAddresses()}
 	state := &configurationState{
 		configuration: configuration,
 		rules:         map[*config.Rule]*ruleRuntime{},
-		egress:        newDialer(server.options.EgressPrivateCIDRs, server.ownAddresses),
+		egress:        newDialer(options.EgressPrivateCIDRs, server.ownAddresses),
 	}
 	for _, rule := range configuration.Rules {
 		state.rules[rule] = &ruleRuntime{
-			transport:     newTransport(rule, server.ownAddresses, server.options.RootCAs),
+			transport:     newTransport(rule, server.ownAddresses, options.RootCAs),
 			redaction:     redactSet(rule),
 			injectedQuery: injectedQuery(rule),
 		}
 	}
-	previous := server.current.Swap(state)
-	server.logger.SetSecrets(redact.NewSet(configuration.Secrets))
-	if previous != nil {
-		for _, runtime := range previous.rules {
-			runtime.transport.CloseIdleConnections()
-		}
-	}
+	server.state = state
+	return server
 }
-
-// Ready reports whether a configuration is active.
-func (server *Server) Ready() bool { return server.current.Load() != nil }
 
 // requestDetails collects what the access line reports.
 type requestDetails struct {
@@ -155,11 +141,7 @@ func (server *Server) ServeHTTP(responseWriter http.ResponseWriter, request *htt
 	responseWriter = details.responseRecorder
 	responseWriter.Header().Set(RequestIDHeader, details.requestID)
 
-	state := server.current.Load()
-	if state == nil {
-		writeErrorResponse(responseWriter, http.StatusServiceUnavailable, "not_ready", "proxy not ready")
-		return
-	}
+	state := server.state
 	if !server.logger.Healthy() {
 		// Fail-closed: without a working audit log nothing is forwarded.
 		// The probe line tells whether the log works again.

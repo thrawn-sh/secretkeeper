@@ -51,7 +51,7 @@ func TestLevels(test *testing.T) {
 	var buffer bytes.Buffer
 	logger := New(&buffer, Options{Level: &errorLevel, ClassLevels: map[Class]slog.Level{Upstream: slog.LevelDebug}})
 	// audit classes ignore a higher global level
-	if !logger.Enabled(Access, slog.LevelInfo) || !logger.Enabled(Security, slog.LevelWarn) || !logger.Enabled(Admin, slog.LevelInfo) {
+	if !logger.Enabled(Access, slog.LevelInfo) || !logger.Enabled(Security, slog.LevelWarn) {
 		test.Error("audit classes must stay on")
 	}
 	if logger.Enabled(Config, slog.LevelInfo) || logger.Enabled(Lifecycle, slog.LevelWarn) {
@@ -82,8 +82,7 @@ func TestLevelsFromEnvironment(test *testing.T) {
 func TestRedactionPass(test *testing.T) {
 	const canary = "canary-secret-1234"
 	var buffer bytes.Buffer
-	logger := New(&buffer, Options{})
-	logger.SetSecrets(redact.NewSet([]*secret.Value{secret.New("api", []byte(canary))}))
+	logger := New(&buffer, Options{Secrets: redact.NewSet([]*secret.Value{secret.New("api", []byte(canary))})})
 	_ = logger.Log(Upstream, slog.LevelWarn, "upstream.tls_failed", "oops", slog.String("detail", "url?key="+canary))
 	_ = logger.Log(Upstream, slog.LevelWarn, "upstream.tls_failed", "oops", slog.String("detail", "token skp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"))
 	output := buffer.String()

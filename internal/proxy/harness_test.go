@@ -23,6 +23,7 @@ import (
 	"code.shadowhunt.de/open-source/secretkeeper/internal/config"
 	"code.shadowhunt.de/open-source/secretkeeper/internal/logging"
 	"code.shadowhunt.de/open-source/secretkeeper/internal/metrics"
+	"code.shadowhunt.de/open-source/secretkeeper/internal/redact"
 	"code.shadowhunt.de/open-source/secretkeeper/internal/secret"
 )
 
@@ -152,9 +153,8 @@ func newHarness(test *testing.T, yaml string, options harnessOptions) *harness {
 	if options.extraLogOutput != nil {
 		output = io.MultiWriter(output, options.extraLogOutput)
 	}
-	logger := logging.New(output, logging.Options{})
-	testHarness.server = New(logger, metrics.New(), Options{RootCAs: options.roots, EgressPrivateCIDRs: options.egressPrivateCIDRs})
-	testHarness.server.Apply(configuration)
+	logger := logging.New(output, logging.Options{Secrets: redact.NewSet(configuration.Secrets)})
+	testHarness.server = New(logger, metrics.New(), configuration, Options{RootCAs: options.roots, EgressPrivateCIDRs: options.egressPrivateCIDRs})
 	testHarness.proxy = httptest.NewServer(testHarness.server)
 	test.Cleanup(testHarness.proxy.Close)
 	return testHarness

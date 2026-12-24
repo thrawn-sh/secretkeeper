@@ -13,7 +13,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"strings"
@@ -542,14 +541,5 @@ func waitFor(test *testing.T, condition func() bool) {
 			test.Fatal("condition not reached")
 		}
 		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-func TestNotReady(test *testing.T) {
-	server := New(nil, nil, Options{})
-	responseRecorder := httptest.NewRecorder()
-	server.ServeHTTP(responseRecorder, httptest.NewRequestWithContext(test.Context(), http.MethodGet, "/https/example.com/443/", nil))
-	if responseRecorder.Code != http.StatusServiceUnavailable || server.Ready() {
-		test.Fatalf("%d", responseRecorder.Code)
 	}
 }

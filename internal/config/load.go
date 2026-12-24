@@ -47,16 +47,7 @@ func Load(file string, options Options) (*Config, error) {
 	if readError != nil {
 		return nil, &Error{Problems: []string{"cannot read configuration file: " + describePathError(readError)}}
 	}
-	configuration, parseError := Parse(data, filepath.Dir(file), options)
-	if parseError != nil {
-		return nil, parseError
-	}
-	absolutePath, absoluteError := filepath.Abs(file)
-	if absoluteError != nil {
-		absolutePath = file
-	}
-	configuration.Files = append([]string{absolutePath}, configuration.Files...)
-	return configuration, nil
+	return Parse(data, filepath.Dir(file), options)
 }
 
 func describePathError(pathError error) string {
@@ -466,8 +457,7 @@ func (loader *loader) loadSecret(where, name, secretPath string, into map[string
 		loader.addProblem(where, "secret path is empty")
 		return
 	}
-	fullPath := loader.resolvePath(secretPath)
-	value, loadError := loader.options.LoadSecret(name, fullPath)
+	value, loadError := loader.options.LoadSecret(name, loader.resolvePath(secretPath))
 	if loadError != nil {
 		loader.addProblem(where, "%v", loadError)
 		return
@@ -477,7 +467,6 @@ func (loader *loader) loadSecret(where, name, secretPath string, into map[string
 	}
 	into[key] = value
 	loader.secrets[name] = value
-	loader.configuration.Files = append(loader.configuration.Files, fullPath)
 }
 
 var deniedHeaders = map[string]bool{
@@ -582,7 +571,6 @@ func (loader *loader) addRule(where, service, ruleID string, own *rawCommon, inh
 				loader.addProblem(where, "ca_file: no PEM certificates found")
 			}
 			rule.RootCAs = pool
-			loader.configuration.Files = append(loader.configuration.Files, loader.resolvePath(*inherited.caFile))
 		}
 	}
 

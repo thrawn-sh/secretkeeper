@@ -38,8 +38,7 @@ func BenchmarkOverhead(benchmark *testing.B) {
 	if parseError != nil {
 		benchmark.Fatal(parseError)
 	}
-	server := New(logging.New(io.Discard, logging.Options{}), metrics.New(), Options{RootCAs: roots})
-	server.Apply(configuration)
+	server := New(logging.New(io.Discard, logging.Options{}), metrics.New(), configuration, Options{RootCAs: roots})
 	proxyServer := httptest.NewServer(server)
 	defer proxyServer.Close()
 

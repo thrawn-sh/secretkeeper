@@ -13,7 +13,7 @@ import (
 )
 
 // Config is a validated, compiled configuration. It is immutable once
-// loaded; a reload builds a new one.
+// loaded; changes take effect only after a restart.
 type Config struct {
 	Listen       Listen
 	Log          Log
@@ -21,7 +21,6 @@ type Config struct {
 	Egress       Egress
 	Rules        []*Rule           // in file order
 	Secrets      []*secret.Value   // all loaded secrets, sorted by name
-	Files        []string          // config and secret files, for change detection
 	Warnings     []string          // non-fatal findings, logged at load
 	agentsByName map[string]*Agent // lookup only, never iterated
 }

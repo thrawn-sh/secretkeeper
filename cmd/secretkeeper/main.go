@@ -6,7 +6,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
@@ -27,6 +26,7 @@ import (
 	"code.shadowhunt.de/open-source/secretkeeper/internal/logging"
 	"code.shadowhunt.de/open-source/secretkeeper/internal/metrics"
 	"code.shadowhunt.de/open-source/secretkeeper/internal/proxy"
+	"code.shadowhunt.de/open-source/secretkeeper/internal/redact"
 )
 
 // version is set at build time (-ldflags "-X main.version=...").
@@ -115,7 +115,6 @@ func commandServe(arguments []string, standardError io.Writer) int {
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	flags.SetOutput(standardError)
 	path := flags.String("config", defaultConfigurationPath(), "configuration file")
-	pollInterval := flags.Duration("poll", 2*time.Second, "interval to check the configuration and secret files for changes (0: only SIGHUP)")
 	if parseError := flags.Parse(arguments); parseError != nil {
 		return 2
 	}
@@ -135,9 +134,8 @@ func commandServe(arguments []string, standardError io.Writer) int {
 	defer stop()
 	var listenConfiguration net.ListenConfig
 	metricsRegistry := metrics.New()
-	proxyHandler := proxy.New(logger, metricsRegistry, proxy.Options{})
-	proxyHandler.Apply(configuration)
-	logLoaded(logger, configuration, "start")
+	proxyHandler := proxy.New(logger, metricsRegistry, configuration, proxy.Options{})
+	logLoaded(logger, configuration)
 
 	proxyListener, listenError := listenConfiguration.Listen(stopContext, "tcp", configuration.Listen.Proxy)
 	if listenError != nil {
@@ -162,7 +160,7 @@ func commandServe(arguments []string, standardError io.Writer) int {
 			return 1
 		}
 		healthServer = &http.Server{
-			Handler:           healthHandler(proxyHandler, metricsRegistry),
+			Handler:           healthHandler(logger, metricsRegistry),
 			ReadHeaderTimeout: 5 * time.Second,
 			ErrorLog:          log.New(io.Discard, "", 0),
 		}
@@ -171,24 +169,6 @@ func commandServe(arguments []string, standardError io.Writer) int {
 	_ = logger.Log(logging.Lifecycle, slog.LevelInfo, "lifecycle.started", "secretkeeper started",
 		slog.String("version", version), slog.String("proxy", configuration.Listen.Proxy), slog.String("health", configuration.Listen.Health))
 
-	hangupSignals := make(chan os.Signal, 1)
-	signal.Notify(hangupSignals, syscall.SIGHUP)
-	defer signal.Stop(hangupSignals)
-	configurationReloader := &reloader{
-		path:             *path,
-		logger:           logger,
-		proxyHandler:     proxyHandler,
-		metricsRegistry:  metricsRegistry,
-		current:          configuration,
-		filesFingerprint: fingerprint(configuration.Files),
-	}
-
-	var pollTicks <-chan time.Time
-	if *pollInterval > 0 {
-		pollTicker := time.NewTicker(*pollInterval)
-		defer pollTicker.Stop()
-		pollTicks = pollTicker.C
-	}
 	flushTicker := time.NewTicker(10 * time.Second)
 	defer flushTicker.Stop()
 
@@ -204,12 +184,6 @@ eventLoop:
 				exitCode = 1
 			}
 			break eventLoop
-		case <-hangupSignals:
-			configurationReloader.reload("sighup")
-		case <-pollTicks:
-			if fingerprint(configurationReloader.current.Files) != configurationReloader.filesFingerprint {
-				configurationReloader.reload("file_changed")
-			}
 		case <-flushTicker.C:
 			logger.FlushSuppressed()
 		}
@@ -240,76 +214,29 @@ func newLogger(configuration *config.Config, output io.Writer) (*logging.Logger,
 	default:
 		return nil, fmt.Errorf("LOG_FORMAT must be json or text")
 	}
-	return logging.New(output, logging.Options{Text: format == "text", Level: global, ClassLevels: classes}), nil
+	return logging.New(output, logging.Options{
+		Text: format == "text", Level: global, ClassLevels: classes, Secrets: redact.NewSet(configuration.Secrets),
+	}), nil
 }
 
-func logLoaded(logger *logging.Logger, configuration *config.Config, trigger string) {
+func logLoaded(logger *logging.Logger, configuration *config.Config) {
 	for _, warning := range configuration.Warnings {
 		_ = logger.Log(logging.Config, slog.LevelWarn, "config.warning", warning)
 	}
 	_ = logger.Log(logging.Config, slog.LevelInfo, "config.loaded", "configuration active",
-		slog.String("trigger", trigger), slog.Int("agents", len(configuration.Agents)),
+		slog.Int("agents", len(configuration.Agents)),
 		slog.Int("rules", len(configuration.Rules)), slog.Int("secrets", len(configuration.Secrets)))
 }
 
-type reloader struct {
-	path             string
-	logger           *logging.Logger
-	proxyHandler     *proxy.Server
-	metricsRegistry  *metrics.Registry
-	current          *config.Config
-	filesFingerprint [32]byte
-}
-
-// reload loads the configuration again; a bad one is rejected and the
-// active one stays.
-func (configurationReloader *reloader) reload(trigger string) {
-	configuration, loadError := config.Load(configurationReloader.path, config.Options{})
-	if loadError != nil {
-		// Remember the failed state, so it is not retried every poll.
-		configurationReloader.filesFingerprint = fingerprint(configurationReloader.current.Files)
-		var configurationError *config.Error
-		problems := []string{"configuration could not be loaded"}
-		if errors.As(loadError, &configurationError) {
-			problems = configurationError.Problems
-		}
-		configurationReloader.metricsRegistry.Increment("secretkeeper_config_reloads_total", "result", "rejected")
-		_ = configurationReloader.logger.Log(logging.Config, slog.LevelWarn, "config.rejected", "new configuration rejected, previous one stays active",
-			slog.String("trigger", trigger), slog.Any("problems", problems))
-		return
-	}
-	configurationReloader.proxyHandler.Apply(configuration)
-	configurationReloader.current = configuration
-	configurationReloader.filesFingerprint = fingerprint(configuration.Files)
-	configurationReloader.metricsRegistry.Increment("secretkeeper_config_reloads_total", "result", "loaded")
-	logLoaded(configurationReloader.logger, configuration, trigger)
-}
-
-// fingerprint hashes the contents of the files (config, secrets, CAs).
-func fingerprint(files []string) [32]byte {
-	hasher := sha256.New()
-	for _, file := range files {
-		_, _ = io.WriteString(hasher, file+"\x00")
-		if data, readError := os.ReadFile(file); readError == nil { // #nosec G304 -- files named in the operator's config
-			_, _ = hasher.Write(data)
-			clear(data)
-		} else {
-			_, _ = io.WriteString(hasher, "\x00missing")
-		}
-		_, _ = io.WriteString(hasher, "\x00")
-	}
-	var sum [32]byte
-	copy(sum[:], hasher.Sum(nil))
-	return sum
-}
-
-func healthHandler(proxyHandler *proxy.Server, metricsRegistry *metrics.Registry) http.Handler {
+func healthHandler(logger *logging.Logger, metricsRegistry *metrics.Registry) http.Handler {
 	serveMux := http.NewServeMux()
 	serveMux.HandleFunc("GET /healthz", func(responseWriter http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(responseWriter, "ok\n")
 	})
+	// Not ready while the audit log cannot be written: the proxy then
+	// refuses every request (fail-closed).
 	serveMux.HandleFunc("GET /readyz", func(responseWriter http.ResponseWriter, _ *http.Request) {
-		if !proxyHandler.Ready() {
+		if !logger.Healthy() {
 			http.Error(responseWriter, "not ready", http.StatusServiceUnavailable)
 			return
 		}

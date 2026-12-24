@@ -93,21 +93,6 @@ services:
 	}
 }
 
-func TestFingerprint(test *testing.T) {
-	directory := test.TempDir()
-	file := filepath.Join(directory, "x")
-	_ = os.WriteFile(file, []byte("1"), 0o600)
-	original := fingerprint([]string{file})
-	_ = os.WriteFile(file, []byte("2"), 0o600)
-	if fingerprint([]string{file}) == original {
-		test.Fatal("change not detected")
-	}
-	_ = os.Remove(file)
-	if fingerprint([]string{file}) == original {
-		test.Fatal("removal not detected")
-	}
-}
-
 func TestHealth(test *testing.T) {
 	var standardOutput, standardError bytes.Buffer
 	if exitCode := run([]string{"health", "-addr", "127.0.0.1:1"}, &standardOutput, &standardError); exitCode != 1 {

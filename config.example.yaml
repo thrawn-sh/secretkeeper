@@ -15,7 +15,7 @@ listen:
   health: 0.0.0.0:9090
 
 log:
-  level: info                     # error | warn | info | debug (access/security/admin stay on)
+  level: info                     # error | warn | info | debug (access/security stay on)
   format: json                    # json | text
 
 agents:

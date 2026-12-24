@@ -30,7 +30,6 @@ func New() *Registry {
 	registry.declare("secretkeeper_denied_total", "counter", "Denied requests by reason.")
 	registry.declare("secretkeeper_tunnels_total", "counter", "Finished CONNECT tunnels by agent.")
 	registry.declare("secretkeeper_redacted_total", "counter", "Secret values masked in responses, by secret name.")
-	registry.declare("secretkeeper_config_reloads_total", "counter", "Configuration reloads by result.")
 	return registry
 }
 

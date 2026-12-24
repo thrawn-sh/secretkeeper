@@ -59,7 +59,7 @@ The agent token is accepted in `Proxy-Authorization` (`Bearer`, or `Basic` with 
 
 Method and path override headers (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`, `X-Original-URL`, `X-Rewrite-URL`) are removed, because some upstream frameworks would apply them after the rule check. `Upgrade` is only allowed as `websocket` on `ws`/`wss` targets.
 
-Each agent may have at most `max_concurrent_requests` requests open at the same time (default 64, set per agent); open streams, WebSockets and `CONNECT` tunnels count until they close. Beyond that the proxy answers `429`. A reload changes the limit for requests that are already open.
+Each agent may have at most `max_concurrent_requests` requests open at the same time (default 64, set per agent); open streams, WebSockets and `CONNECT` tunnels count until they close. Beyond that the proxy answers `429`.
 
 ## Configuration
 Global: `version`, `listen`, `log`, `agents`, `egress`. Everything about a service is in one block:
@@ -82,7 +82,7 @@ Global: `version`, `listen`, `log`, `agents`, `egress`. Everything about a servi
 
 ¹ Simple form: a service without `rules` can carry `methods`/`paths`/`git` itself and is its own only rule. Rules inherit `agents`, `target(s)`, `inject`, `private_cidrs`, `ca_file`, `rewrite_responses`, `log_path` and `broad_secret` from their service.
 
-**Strict loading.** YAML 1.2 values only (`yes`/`no`/`on`/`off` must be quoted), unknown fields, anchors, aliases, tags, merge keys and duplicate keys are errors, and so is a service without any grant. Any problem rejects the whole file; on reload the active configuration stays.
+**Strict loading.** YAML 1.2 values only (`yes`/`no`/`on`/`off` must be quoted), unknown fields, anchors, aliases, tags, merge keys and duplicate keys are errors, and so is a service without any grant. Any problem rejects the whole file, and secretkeeper does not start.
 
 **Hosts.** `*.example.com` matches exactly one label in front, `**.example.com` one or more, neither matches `example.com` itself. Wildcards are only allowed as the whole first label and never directly above a public suffix (`*.com`, `*.github.io` are rejected).
 
@@ -105,7 +105,9 @@ Never into request bodies or websocket frames: on hosts where the agent writes c
 
 **Egress.** `CONNECT` tunnels without secrets, TLS stays end to end. Patterns like `target` hosts, port 443 unless given (`example.com:8443`). Always denied: private addresses and hosts that have a service rule, which must use the proxy URL form.
 
-**Secret files** are read with symlinks followed (podman secrets), at most 64 KiB, one trailing line end removed; CR, LF or NUL inside are errors. Changes to the configuration file, secret files and CA files are picked up automatically (polling, `-poll`) or on `SIGHUP`.
+**Secret files** are read with symlinks followed (podman secrets), at most 64 KiB, one trailing line end removed; CR, LF or NUL inside are errors.
+
+**No reload.** The configuration, secret files and CA files are read once at start. Changes, including a revoked agent token or a rotated secret, take effect after a restart (`podman restart secretkeeper`); run `secretkeeper check` first. There is no management API: the files are the only source of the configuration.
 
 ## Responses
 - Absolute and root-relative URLs in `Location`, `Content-Location` and `Link` are rewritten into proxy form when one of the agent's rules reaches the target; injected query parameters are removed from them.
@@ -145,11 +147,10 @@ One JSON line per event on stdout (`LOG_FORMAT=text` for development). Every lin
 | `access` | one line per finished request | info |
 | `security` | denials and suspicious events | warn |
 | `upstream` | connection problems upstream | warn |
-| `config` | load, reload, rejection | info |
-| `admin` | reserved for a management API | info |
+| `config` | load, warnings | info |
 | `lifecycle` | start, stop | info |
 
-`LOG_LEVEL` (or `log.level`) sets the global level, `LOG_LEVEL_<CLASS>` one class. `access`, `security` and `admin` are the audit trail and cannot be raised above their default. Repeated identical denials (same agent, target and reason) are summarized after 10 per minute as `security.deny_suppressed`.
+`LOG_LEVEL` (or `log.level`) sets the global level, `LOG_LEVEL_<CLASS>` one class. `access` and `security` are the audit trail and cannot be raised above their default. Repeated identical denials (same agent, target and reason) are summarized after 10 per minute as `security.deny_suppressed`.
 
 | Event | Class | Meaning |
 |---|---|---|
@@ -170,7 +171,7 @@ One JSON line per event on stdout (`LOG_FORMAT=text` for development). Every lin
 | `security.deny_suppressed` | security | repeated denials summarized |
 | `security.log_recovered` | security | the log is writable again after a write error |
 | `upstream.tls_failed` / `timeout` / `failed` / `bad_response` / `canceled` | upstream | upstream problems, reduced to a `reason` code |
-| `config.loaded` / `config.rejected` / `config.warning` | config | configuration taken over, rejected (old one stays), non-fatal findings |
+| `config.loaded` / `config.warning` | config | configuration active, non-fatal findings |
 | `lifecycle.started` / `stopped` | lifecycle | start and stop |
 
 **No secrets in logs, by construction:** secrets live in a type whose every formatting method prints `[REDACTED:<name>]`; only the injecting code may reveal the value (enforced by a test). A final pass masks loaded secret values and anything shaped like an agent token in every line. The test suite runs with canary secrets and fails if one appears in any log line or response to the agent.
@@ -178,7 +179,7 @@ One JSON line per event on stdout (`LOG_FORMAT=text` for development). Every lin
 **Fail-closed:** if a `security` line cannot be written, the request gets a 503; while the log is not writable, nothing is forwarded.
 
 ## Endpoints
-The health listener (`listen.health`, default `:9090`) serves `/healthz`, `/readyz` and `/metrics` (Prometheus text format: requests by agent, rule and status, denials by reason, redactions, reloads, open streams and tunnels). Do not expose it to agents.
+The health listener (`listen.health`, default `:9090`) serves `/healthz`, `/readyz` (not ready while the audit log cannot be written, the proxy then refuses every request) and `/metrics` (Prometheus text format: requests by agent, rule and status, denials by reason, redactions, open streams and tunnels). Do not expose it to agents.
 
 ## Container
 ```sh

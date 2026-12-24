@@ -32,12 +32,11 @@ const (
 	Security  Class = "security"
 	Upstream  Class = "upstream"
 	Config    Class = "config"
-	Admin     Class = "admin"
 	Lifecycle Class = "lifecycle"
 )
 
 // Classes lists all classes in a fixed order.
-var Classes = []Class{Access, Security, Upstream, Config, Admin, Lifecycle}
+var Classes = []Class{Access, Security, Upstream, Config, Lifecycle}
 
 // DefaultLevel returns the default level of a class.
 func DefaultLevel(class Class) slog.Level {
@@ -51,7 +50,7 @@ func DefaultLevel(class Class) slog.Level {
 
 // Audit reports whether a class is part of the audit trail; audit classes
 // cannot be set above their default level.
-func Audit(class Class) bool { return class == Access || class == Security || class == Admin }
+func Audit(class Class) bool { return class == Access || class == Security }
 
 // ParseLevel parses error, warn, info or debug.
 func ParseLevel(text string) (slog.Level, error) {
@@ -77,6 +76,8 @@ type Options struct {
 	ClassLevels map[Class]slog.Level
 	// Now returns the time; nil means time.Now.
 	Now func() time.Time
+	// Secrets are masked in every line (final pass); nil masks none.
+	Secrets *redact.Set
 }
 
 // LevelsFromEnvironment reads LOG_LEVEL and LOG_LEVEL_<CLASS>. fileLevel is the
@@ -117,14 +118,14 @@ type Logger struct {
 	handler    slog.Handler
 	levels     map[Class]slog.Level // fixed after New, lookup only
 	now        func() time.Time
-	secrets    atomic.Pointer[redact.Set]
+	secrets    *redact.Set // fixed after New
 	failed     atomic.Bool
 	suppressor suppressor
 }
 
 // New returns a Logger writing to output.
 func New(output io.Writer, options Options) *Logger {
-	logger := &Logger{output: output, levels: map[Class]slog.Level{}, now: options.Now}
+	logger := &Logger{output: output, levels: map[Class]slog.Level{}, now: options.Now, secrets: options.Secrets}
 	if logger.now == nil {
 		logger.now = time.Now
 	}
@@ -160,9 +161,6 @@ func replaceAttribute(groups []string, attribute slog.Attr) slog.Attr {
 	}
 	return attribute
 }
-
-// SetSecrets replaces the patterns of the final redaction pass.
-func (logger *Logger) SetSecrets(secrets *redact.Set) { logger.secrets.Store(secrets) }
 
 // Enabled reports whether a line of this class and level is written.
 func (logger *Logger) Enabled(class Class, level slog.Level) bool {
@@ -215,7 +213,7 @@ func (logger *Logger) write(class Class, level slog.Level, event, message string
 
 func (logger *Logger) redactLine(line []byte) ([]byte, int) {
 	hits := 0
-	if secrets := logger.secrets.Load(); !secrets.Empty() {
+	if secrets := logger.secrets; !secrets.Empty() {
 		var counts redact.Counts
 		line, counts = secrets.Replace(line)
 		hits += counts.Total()
