@@ -174,9 +174,14 @@ The health listener (`listen.health`, default `:9090`) serves `/healthz`, `/read
 
 ## Container
 ```sh
-$> podman build -t localhost/secretkeeper:dev .
+$> mise run image                # deploy/build-image.sh: localhost/secretkeeper:dev from HEAD
+$> mise run check-reproducible   # binary and image are bit-identical when rebuilt
+$> mise run check-artifacts      # no .git, names, e-mail addresses or home paths in the image
 ```
-The image contains only the static binary and CA certificates, runs as UID 65532, and has a health check (`secretkeeper health`). [`deploy/compose.example.yaml`](deploy/compose.example.yaml) shows the intended setup: agents in an `internal: true` network together with secretkeeper, which is the only service with a second network to the outside. The agent has no other way out.
+- The image is built from `git archive` (committed files only) with all timestamps set to 0 and without the buildah version label, so the same revision gives the same image ID and the image does not record when it was built.
+- The base image is pinned by digest. The runtime image is `scratch` with only the static binary and the CA certificates: no shell, no packages. It runs as UID 65532 and has a health check (`secretkeeper health`).
+- [`deploy/compose.example.yaml`](deploy/compose.example.yaml) shows the intended setup: read-only root file system, all capabilities dropped, `no-new-privileges`, an init process, memory, PID and CPU limits, size-capped logs. The agents are in an `internal: true` network together with secretkeeper, which is the only service with a second network to the outside. The agent has no other way out.
+- CI builds the image on every push but never publishes it.
 
 ## Setup tools
 [mise](https://mise.jdx.dev) installs Go and the linters as pinned in `mise.toml`, and writes the git hooks:

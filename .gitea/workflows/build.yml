@@ -46,6 +46,9 @@ jobs:
       - name: Lint
         run: mise exec -- golangci-lint run ./...
 
+      - name: Shell scripts
+        run: mise exec -- shellcheck scripts/*.sh deploy/*.sh
+
       - name: Test
         run: mise exec -- go test ./...
 

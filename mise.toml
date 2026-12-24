@@ -3,6 +3,7 @@ go = "1.27.5"
 "go:golang.org/x/vuln/cmd/govulncheck" = "1.11.0"
 golangci-lint = "2.16.0"
 betterleaks = "2.0.3"
+shellcheck = "0.12.0"
 
 # Go's module cache under ~/.cache/go instead of the default ~/go (the
 # build and linter caches are in ~/.cache already). Applies to commands run
@@ -16,7 +17,7 @@ run = "scripts/build-binary.sh"
 
 [tasks.lint]
 description = "Linters, as in CI"
-run = ["golangci-lint fmt --diff ./...", "golangci-lint run ./..."]
+run = ["golangci-lint fmt --diff ./...", "golangci-lint run ./...", "shellcheck scripts/*.sh deploy/*.sh"]
 
 [tasks.test]
 description = "Tests, as in CI"
@@ -43,3 +44,15 @@ if grep -iqE '^co-authored-by:.*(claude|anthropic|copilot|openai|chatgpt|gemini|
   exit 1
 fi
 '''
+
+[tasks.image]
+description = "Build the container image reproducibly from HEAD (localhost/secretkeeper:dev)"
+run = "deploy/build-image.sh"
+
+[tasks.check-reproducible]
+description = "Binary and image are reproducible (needs podman)"
+run = "deploy/check-reproducible.sh"
+
+[tasks.check-artifacts]
+description = "No personal data in the image (needs podman, build it first)"
+run = "deploy/check-artifacts.sh"

@@ -6,19 +6,24 @@
 #
 #   secretkeeper token              # once per agent: token for the agent,
 #                               # token_sha256 for config.yaml
+#   mise run image              # reproducible image localhost/secretkeeper:dev
+#   mise run check-artifacts    # no personal data in it
 #   AGENT_TOKEN=skp_… podman compose -f deploy/compose.example.yaml up
 
 services:
   secretkeeper:
-    build:
-      context: ..
-      dockerfile: Containerfile
+    # Built by deploy/build-image.sh from committed files only (no build:
+    # here, which would use the working tree).
     image: localhost/secretkeeper:dev
+    init: true
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     environment:
       SECRETKEEPER_CONFIG: /etc/secretkeeper/config.yaml
+      TZ: "UTC"
+      # Keeps the Go garbage collector below the container memory limit.
+      GOMEMLIMIT: "200MiB"
       # LOG_LEVEL: info
       # LOG_LEVEL_UPSTREAM: debug
     volumes:
@@ -30,11 +35,29 @@ services:
       agents:
         ipv4_address: 10.89.1.2
       egress: {}
+    healthcheck:
+      test: ["CMD", "/secretkeeper", "health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    # Container output stays in the container's own storage, capped in size
+    # and removed with the container, instead of the host default (often
+    # journald). json-file works with Docker and Podman alike.
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "1m"
     restart: unless-stopped
+    # Resource limits (the proxy accepts at most 1024 connections).
+    mem_limit: 256m
+    pids_limit: 128
+    cpus: 1
 
   agent:
-    image: docker.io/library/debian:stable-slim
-    command: ["sleep", "infinity"]
+    image: localhost/agent:dev      # your agent image (pin by digest if pulled)
+    init: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     environment:
       # Claude Code: the base URL points at the proxy; the "API key" is the
       # agent token, never the real key.
@@ -57,6 +80,9 @@ networks:
         - subnet: 10.89.1.0/24
   egress: {}
 
+# Secret files are mounted as they are: make them readable for the
+# container user only, e.g. chmod 0400 and, with rootless podman,
+#   podman unshare chown 65532:65532 secrets/*
 secrets:
   anthropic:
     file: ./secrets/anthropic
