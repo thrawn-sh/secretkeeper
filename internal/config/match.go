@@ -30,32 +30,42 @@ const (
 	DenyConflict = "rule_conflict"
 )
 
+// pathSpecificity orders path or repository matches: segment count,
+// literal segments, exact (1) before prefix (0).
+type pathSpecificity [3]int
+
+// hostSpecificity orders target matches: pattern kind, fixed labels.
+type hostSpecificity [2]int
+
 // Match finds the most specific rule that allows the request: exact host
 // before "*" before "**", then more fixed labels, then the more specific
 // path. Git smart-HTTP requests are only allowed by git grants. A tie is
 // denied (the loader rejects the configurations that could tie).
-func (c *Config) Match(req Request) (*Match, string) {
-	op, repo := gitproto.Classify(req.Method, req.Target.Segments, req.Target.RawQuery)
+func (configuration *Config) Match(request Request) (*Match, string) {
+	operation, repository := gitproto.Classify(request.Method, request.Target.Segments, request.Target.RawQuery)
 	var best *Match
-	var bestSpec Specificity
+	var bestSpecificity Specificity
 	tie := false
-	for _, r := range c.Rules {
-		if !r.AllowsAgent(req.Agent) {
+	for _, rule := range configuration.Rules {
+		if !rule.AllowsAgent(request.Agent) {
 			continue
 		}
-		hostSpec, ok := r.matchTarget(req.Target)
-		if !ok {
+		targetSpecificity, targetMatches := rule.matchTarget(request.Target)
+		if !targetMatches {
 			continue
 		}
-		m, pathSpec, ok := r.matchGrant(req.Method, req.Target.Segments, op, repo)
-		if !ok {
+		match, grantSpecificity, grantMatches := rule.matchGrant(request.Method, request.Target.Segments, operation, repository)
+		if !grantMatches {
 			continue
 		}
-		spec := Specificity{hostSpec[0], hostSpec[1], pathSpec[0], pathSpec[1], pathSpec[2]}
+		specificity := Specificity{
+			targetSpecificity[0], targetSpecificity[1],
+			grantSpecificity[0], grantSpecificity[1], grantSpecificity[2],
+		}
 		switch {
-		case best == nil || spec.Compare(bestSpec) > 0:
-			best, bestSpec, tie = m, spec, false
-		case spec.Compare(bestSpec) == 0:
+		case best == nil || specificity.Compare(bestSpecificity) > 0:
+			best, bestSpecificity, tie = match, specificity, false
+		case specificity.Compare(bestSpecificity) == 0:
 			tie = true
 		}
 	}
@@ -68,76 +78,81 @@ func (c *Config) Match(req Request) (*Match, string) {
 	return best, ""
 }
 
-func (r *Rule) matchTarget(t target.Target) ([2]int, bool) {
-	var best [2]int
+func (rule *Rule) matchTarget(requestTarget target.Target) (hostSpecificity, bool) {
+	var best hostSpecificity
 	found := false
-	for _, rt := range r.Targets {
-		if rt.Port != t.Port || !rt.allowsScheme(t.Scheme) || !rt.Host.Match(t.Host) {
+	for _, ruleTarget := range rule.Targets {
+		if ruleTarget.Port != requestTarget.Port || !ruleTarget.allowsScheme(requestTarget.Scheme) ||
+			!ruleTarget.Host.Match(requestTarget.Host) {
 			continue
 		}
-		s := [2]int{int(rt.Host.Kind()), rt.Host.Labels()}
-		if !found || s[0] > best[0] || (s[0] == best[0] && s[1] > best[1]) {
-			best, found = s, true
+		candidate := hostSpecificity{int(ruleTarget.Host.Kind()), ruleTarget.Host.Labels()}
+		if !found || candidate[0] > best[0] || (candidate[0] == best[0] && candidate[1] > best[1]) {
+			best, found = candidate, true
 		}
 	}
 	return best, found
 }
 
-func (r *Rule) matchGrant(method string, segs []string, op gitproto.Operation, repo []string) (*Match, [3]int, bool) {
-	if op != gitproto.None {
-		g := r.Git
-		if g == nil {
-			return nil, [3]int{}, false
-		}
-		switch {
-		case op.IsFetch() && !g.Fetch:
-			return nil, [3]int{}, false
-		case op.IsPush() && len(g.PushRefs) == 0:
-			return nil, [3]int{}, false
-		case !op.IsFetch() && !op.IsPush():
-			return nil, [3]int{}, false
-		}
-		var best *RepoPattern
-		var bs [3]int
-		for i := range g.Repos {
-			rp := &g.Repos[i]
-			if !rp.Match(repo) {
-				continue
-			}
-			n, lit := rp.spec()
-			s := [3]int{n, lit, 1}
-			if best == nil || cmp3(s, bs) > 0 {
-				best, bs = rp, s
-			}
-		}
-		if best == nil {
-			return nil, [3]int{}, false
-		}
-		return &Match{Rule: r, GitOp: op, Prefix: "/" + best.Text}, bs, true
+func (rule *Rule) matchGrant(method string, requestSegments []string, operation gitproto.Operation, repository []string) (*Match, pathSpecificity, bool) {
+	if operation != gitproto.None {
+		return rule.matchGit(operation, repository)
 	}
 	var best *Grant
-	var bs [3]int
-	for i := range r.Grants {
-		g := &r.Grants[i]
-		if !g.AllowsMethod(method) || !g.Path.Match(segs) {
+	var bestSpecificity pathSpecificity
+	for index := range rule.Grants {
+		grant := &rule.Grants[index]
+		if !grant.AllowsMethod(method) || !grant.Path.Match(requestSegments) {
 			continue
 		}
-		n, lit, exact := g.Path.spec()
-		s := [3]int{n, lit, exact}
-		if best == nil || cmp3(s, bs) > 0 {
-			best, bs = g, s
+		segmentCount, literals, exact := grant.Path.specificity()
+		candidate := pathSpecificity{segmentCount, literals, exact}
+		if best == nil || comparePathSpecificity(candidate, bestSpecificity) > 0 {
+			best, bestSpecificity = grant, candidate
 		}
 	}
 	if best == nil {
-		return nil, [3]int{}, false
+		return nil, pathSpecificity{}, false
 	}
-	return &Match{Rule: r, Grant: best, Prefix: best.Path.Text}, bs, true
+	return &Match{Rule: rule, Grant: best, Prefix: best.Path.Text}, bestSpecificity, true
 }
 
-func cmp3(a, b [3]int) int {
-	for i := range a {
-		if a[i] != b[i] {
-			if a[i] > b[i] {
+func (rule *Rule) matchGit(operation gitproto.Operation, repository []string) (*Match, pathSpecificity, bool) {
+	git := rule.Git
+	if git == nil {
+		return nil, pathSpecificity{}, false
+	}
+	switch {
+	case operation.IsFetch() && !git.Fetch:
+		return nil, pathSpecificity{}, false
+	case operation.IsPush() && len(git.PushRefs) == 0:
+		return nil, pathSpecificity{}, false
+	case !operation.IsFetch() && !operation.IsPush():
+		return nil, pathSpecificity{}, false
+	}
+	var best *RepoPattern
+	var bestSpecificity pathSpecificity
+	for index := range git.Repos {
+		repositoryPattern := &git.Repos[index]
+		if !repositoryPattern.Match(repository) {
+			continue
+		}
+		segmentCount, literals := repositoryPattern.specificity()
+		candidate := pathSpecificity{segmentCount, literals, 1}
+		if best == nil || comparePathSpecificity(candidate, bestSpecificity) > 0 {
+			best, bestSpecificity = repositoryPattern, candidate
+		}
+	}
+	if best == nil {
+		return nil, pathSpecificity{}, false
+	}
+	return &Match{Rule: rule, GitOp: operation, Prefix: "/" + best.Text}, bestSpecificity, true
+}
+
+func comparePathSpecificity(first, second pathSpecificity) int {
+	for index := range first {
+		if first[index] != second[index] {
+			if first[index] > second[index] {
 				return 1
 			}
 			return -1
@@ -147,9 +162,9 @@ func cmp3(a, b [3]int) int {
 }
 
 // AllowsRef reports whether a push may update the ref.
-func (g *Git) AllowsRef(ref string) bool {
-	for _, p := range g.PushRefs {
-		if ok, _ := path.Match(p, ref); ok {
+func (git *Git) AllowsRef(ref string) bool {
+	for _, pattern := range git.PushRefs {
+		if matches, _ := path.Match(pattern, ref); matches {
 			return true
 		}
 	}
@@ -158,11 +173,11 @@ func (g *Git) AllowsRef(ref string) bool {
 
 // AgentReaches reports whether any rule of the agent targets the given
 // scheme, host and port (used to rewrite redirects into proxy form).
-func (c *Config) AgentReaches(agent, scheme, host string, port int) bool {
-	t := target.Target{Scheme: scheme, Host: host, Port: port}
-	for _, r := range c.Rules {
-		if r.AllowsAgent(agent) {
-			if _, ok := r.matchTarget(t); ok {
+func (configuration *Config) AgentReaches(agent, scheme, host string, port int) bool {
+	requestTarget := target.Target{Scheme: scheme, Host: host, Port: port}
+	for _, rule := range configuration.Rules {
+		if rule.AllowsAgent(agent) {
+			if _, reaches := rule.matchTarget(requestTarget); reaches {
 				return true
 			}
 		}

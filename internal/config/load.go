@@ -36,34 +36,34 @@ type Error struct {
 	Problems []string
 }
 
-func (e *Error) Error() string {
-	return "invalid configuration:\n  " + strings.Join(e.Problems, "\n  ")
+func (configurationError *Error) Error() string {
+	return "invalid configuration:\n  " + strings.Join(configurationError.Problems, "\n  ")
 }
 
 // Load reads and validates a configuration file. Relative paths in the
 // file are relative to its directory.
-func Load(file string, opts Options) (*Config, error) {
-	data, err := os.ReadFile(file) // #nosec G304 -- operator-supplied config path
-	if err != nil {
-		return nil, &Error{Problems: []string{"cannot read configuration file: " + pathErr(err)}}
+func Load(file string, options Options) (*Config, error) {
+	data, readError := os.ReadFile(file) // #nosec G304 -- operator-supplied config path
+	if readError != nil {
+		return nil, &Error{Problems: []string{"cannot read configuration file: " + describePathError(readError)}}
 	}
-	cfg, err := Parse(data, filepath.Dir(file), opts)
-	if err != nil {
-		return nil, err
+	configuration, parseError := Parse(data, filepath.Dir(file), options)
+	if parseError != nil {
+		return nil, parseError
 	}
-	abs, err := filepath.Abs(file)
-	if err != nil {
-		abs = file
+	absolutePath, absoluteError := filepath.Abs(file)
+	if absoluteError != nil {
+		absolutePath = file
 	}
-	cfg.Files = append([]string{abs}, cfg.Files...)
-	return cfg, nil
+	configuration.Files = append([]string{absolutePath}, configuration.Files...)
+	return configuration, nil
 }
 
-func pathErr(err error) string {
+func describePathError(pathError error) string {
 	switch {
-	case errors.Is(err, os.ErrNotExist):
+	case errors.Is(pathError, os.ErrNotExist):
 		return "file does not exist"
-	case errors.Is(err, os.ErrPermission):
+	case errors.Is(pathError, os.ErrPermission):
 		return "file not readable"
 	default:
 		return "read failed"
@@ -71,232 +71,239 @@ func pathErr(err error) string {
 }
 
 // Parse validates configuration data.
-func Parse(data []byte, baseDir string, opts Options) (*Config, error) {
-	if opts.LoadSecret == nil {
-		opts.LoadSecret = secret.Load
+func Parse(data []byte, baseDirectory string, options Options) (*Config, error) {
+	if options.LoadSecret == nil {
+		options.LoadSecret = secret.Load
 	}
-	if opts.ReadFile == nil {
-		opts.ReadFile = os.ReadFile
+	if options.ReadFile == nil {
+		options.ReadFile = os.ReadFile
 	}
 	var raw rawConfig
-	if err := decodeStrict(data, &raw); err != nil {
-		return nil, &Error{Problems: strings.Split(err.Error(), "\n")}
+	if decodeError := decodeStrict(data, &raw); decodeError != nil {
+		return nil, &Error{Problems: strings.Split(decodeError.Error(), "\n")}
 	}
-	l := &loader{opts: opts, baseDir: baseDir, cfg: &Config{agents: map[string]*Agent{}}, secrets: map[string]*secret.Value{}}
-	l.load(&raw)
-	if len(l.problems) > 0 {
-		return nil, &Error{Problems: l.problems}
+	configurationLoader := &loader{
+		options:       options,
+		baseDirectory: baseDirectory,
+		configuration: &Config{agentsByName: map[string]*Agent{}},
+		secrets:       map[string]*secret.Value{},
 	}
-	return l.cfg, nil
+	configurationLoader.load(&raw)
+	if len(configurationLoader.problems) > 0 {
+		return nil, &Error{Problems: configurationLoader.problems}
+	}
+	return configurationLoader.configuration, nil
 }
 
 type loader struct {
-	opts     Options
-	baseDir  string
-	cfg      *Config
-	problems []string
-	secrets  map[string]*secret.Value // by secret name, lookup only
+	options       Options
+	baseDirectory string
+	configuration *Config
+	problems      []string
+	secrets       map[string]*secret.Value // by secret name, lookup only
 }
 
-func (l *loader) errorf(where, format string, args ...any) {
-	msg := fmt.Sprintf(format, args...)
+func (loader *loader) addProblem(where, format string, arguments ...any) {
+	message := fmt.Sprintf(format, arguments...)
 	if where != "" {
-		msg = where + ": " + msg
+		message = where + ": " + message
 	}
-	l.problems = append(l.problems, msg)
+	loader.problems = append(loader.problems, message)
 }
 
-func (l *loader) warnf(where, format string, args ...any) {
-	l.cfg.Warnings = append(l.cfg.Warnings, where+": "+fmt.Sprintf(format, args...))
+func (loader *loader) addWarning(where, format string, arguments ...any) {
+	loader.configuration.Warnings = append(loader.configuration.Warnings, where+": "+fmt.Sprintf(format, arguments...))
 }
 
-func (l *loader) path(p string) string {
-	if filepath.IsAbs(p) {
-		return p
+func (loader *loader) resolvePath(filePath string) string {
+	if filepath.IsAbs(filePath) {
+		return filePath
 	}
-	return filepath.Join(l.baseDir, p)
+	return filepath.Join(loader.baseDirectory, filePath)
 }
 
-func validName(s string) bool {
-	if s == "" || len(s) > 64 {
+func validName(name string) bool {
+	if name == "" || len(name) > 64 {
 		return false
 	}
-	for i, r := range s {
-		ok := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || (i > 0 && (r == '-' || r == '_' || r == '.'))
-		if !ok {
+	for index, character := range name {
+		allowed := character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z' ||
+			character >= '0' && character <= '9' ||
+			(index > 0 && (character == '-' || character == '_' || character == '.'))
+		if !allowed {
 			return false
 		}
 	}
 	return true
 }
 
-func (l *loader) load(raw *rawConfig) {
+func (loader *loader) load(raw *rawConfig) {
 	if raw.Version != 1 {
-		l.errorf("version", "must be 1")
+		loader.addProblem("version", "must be 1")
 	}
-	l.cfg.Listen = Listen{Proxy: ":8080", Health: ":9090"}
+	loader.configuration.Listen = Listen{Proxy: ":8080", Health: ":9090"}
 	if raw.Listen.Proxy != nil {
-		l.cfg.Listen.Proxy = *raw.Listen.Proxy
+		loader.configuration.Listen.Proxy = *raw.Listen.Proxy
 		if *raw.Listen.Proxy == "" {
-			l.errorf("listen.proxy", "must not be empty")
+			loader.addProblem("listen.proxy", "must not be empty")
 		}
 	}
 	if raw.Listen.Health != nil {
-		l.cfg.Listen.Health = *raw.Listen.Health
+		loader.configuration.Listen.Health = *raw.Listen.Health
 	}
 	switch raw.Log.Level {
 	case "", "error", "warn", "info", "debug":
 	default:
-		l.errorf("log.level", "must be error, warn, info or debug")
+		loader.addProblem("log.level", "must be error, warn, info or debug")
 	}
 	switch raw.Log.Format {
 	case "", "json", "text":
 	default:
-		l.errorf("log.format", "must be json or text")
+		loader.addProblem("log.format", "must be json or text")
 	}
-	l.cfg.Log = Log(raw.Log)
+	loader.configuration.Log = Log(raw.Log)
 
-	l.loadAgents(raw.Agents)
-	l.loadEgress(raw.Egress)
+	loader.loadAgents(raw.Agents)
+	loader.loadEgress(raw.Egress)
 
 	if len(raw.Services) == 0 {
-		l.errorf("services", "no services defined")
+		loader.addProblem("services", "no services defined")
 	}
-	seen := map[string]bool{}
-	for i := range raw.Services {
-		s := &raw.Services[i]
-		where := fmt.Sprintf("services[%d]", i)
-		if !validName(s.Name) {
-			l.errorf(where, "name missing or invalid (letters, digits, - _ .)")
+	seenServices := map[string]bool{}
+	for index := range raw.Services {
+		service := &raw.Services[index]
+		where := fmt.Sprintf("services[%d]", index)
+		if !validName(service.Name) {
+			loader.addProblem(where, "name missing or invalid (letters, digits, - _ .)")
 			continue
 		}
-		where += " (" + s.Name + ")"
-		if seen[s.Name] {
-			l.errorf(where, "duplicate service name")
+		where += " (" + service.Name + ")"
+		if seenServices[service.Name] {
+			loader.addProblem(where, "duplicate service name")
 			continue
 		}
-		seen[s.Name] = true
-		l.loadService(where, s)
+		seenServices[service.Name] = true
+		loader.loadService(where, service)
 	}
-	l.checkConflicts()
+	loader.checkConflicts()
 
-	names := make([]string, 0, len(l.secrets))
-	for n := range l.secrets {
-		names = append(names, n)
+	secretNames := make([]string, 0, len(loader.secrets))
+	for secretName := range loader.secrets {
+		secretNames = append(secretNames, secretName)
 	}
-	slices.Sort(names)
-	for _, n := range names {
-		l.cfg.Secrets = append(l.cfg.Secrets, l.secrets[n])
+	slices.Sort(secretNames)
+	for _, secretName := range secretNames {
+		loader.configuration.Secrets = append(loader.configuration.Secrets, loader.secrets[secretName])
 	}
 }
 
-func (l *loader) loadAgents(raw map[string]rawAgent) {
-	if len(raw) == 0 {
-		l.errorf("agents", "no agents defined")
+func (loader *loader) loadAgents(rawAgents map[string]rawAgent) {
+	if len(rawAgents) == 0 {
+		loader.addProblem("agents", "no agents defined")
 	}
-	names := make([]string, 0, len(raw))
-	for n := range raw {
-		names = append(names, n)
+	agentNames := make([]string, 0, len(rawAgents))
+	for agentName := range rawAgents {
+		agentNames = append(agentNames, agentName)
 	}
-	slices.Sort(names)
-	hashes := map[[32]byte]string{}
-	for _, name := range names {
-		ra := raw[name]
-		where := "agents." + name
-		if !validName(name) {
-			l.errorf(where, "invalid agent name")
+	slices.Sort(agentNames)
+	agentByHash := map[[32]byte]string{}
+	for _, agentName := range agentNames {
+		rawAgent := rawAgents[agentName]
+		where := "agents." + agentName
+		if !validName(agentName) {
+			loader.addProblem(where, "invalid agent name")
 			continue
 		}
-		a := &Agent{Name: name}
-		h, err := hex.DecodeString(ra.TokenSHA256)
-		if err != nil || len(h) != 32 {
-			l.errorf(where, "token_sha256 must be 64 hex digits (secretkeeper token prints it)")
+		agent := &Agent{Name: agentName}
+		hash, decodeError := hex.DecodeString(rawAgent.TokenSHA256)
+		if decodeError != nil || len(hash) != 32 {
+			loader.addProblem(where, "token_sha256 must be 64 hex digits (secretkeeper token prints it)")
 		} else {
-			copy(a.TokenHash[:], h)
-			if other, dup := hashes[a.TokenHash]; dup {
-				l.errorf(where, "same token as agent %s", other)
+			copy(agent.TokenHash[:], hash)
+			if otherAgent, duplicate := agentByHash[agent.TokenHash]; duplicate {
+				loader.addProblem(where, "same token as agent %s", otherAgent)
 			}
-			hashes[a.TokenHash] = name
+			agentByHash[agent.TokenHash] = agentName
 		}
-		for _, s := range ra.Sources {
-			p, err := parsePrefix(s)
-			if err != nil {
-				l.errorf(where, "source %q: not an IP address or CIDR", s)
+		for _, source := range rawAgent.Sources {
+			prefix, parseError := parsePrefix(source)
+			if parseError != nil {
+				loader.addProblem(where, "source %q: not an IP address or CIDR", source)
 				continue
 			}
-			a.Sources = append(a.Sources, p)
+			agent.Sources = append(agent.Sources, prefix)
 		}
-		l.cfg.Agents = append(l.cfg.Agents, a)
-		l.cfg.agents[name] = a
+		loader.configuration.Agents = append(loader.configuration.Agents, agent)
+		loader.configuration.agentsByName[agentName] = agent
 	}
 }
 
-func parsePrefix(s string) (netip.Prefix, error) {
-	if strings.Contains(s, "/") {
-		p, err := netip.ParsePrefix(s)
-		if err != nil {
-			return netip.Prefix{}, err
+func parsePrefix(text string) (netip.Prefix, error) {
+	if strings.Contains(text, "/") {
+		prefix, parseError := netip.ParsePrefix(text)
+		if parseError != nil {
+			return netip.Prefix{}, parseError
 		}
-		return p.Masked(), nil
+		return prefix.Masked(), nil
 	}
-	a, err := netip.ParseAddr(s)
-	if err != nil {
-		return netip.Prefix{}, err
+	address, parseError := netip.ParseAddr(text)
+	if parseError != nil {
+		return netip.Prefix{}, parseError
 	}
-	return netip.PrefixFrom(a, a.BitLen()), nil
+	return netip.PrefixFrom(address, address.BitLen()), nil
 }
 
-func (l *loader) loadEgress(raw *rawEgress) {
-	if raw == nil {
+func (loader *loader) loadEgress(rawEgress *rawEgress) {
+	if rawEgress == nil {
 		return
 	}
-	switch raw.Default {
+	switch rawEgress.Default {
 	case "", "deny":
 	case "allow":
-		l.cfg.Egress.DefaultAllow = true
+		loader.configuration.Egress.DefaultAllow = true
 	default:
-		l.errorf("egress.default", "must be deny or allow")
+		loader.addProblem("egress.default", "must be deny or allow")
 	}
-	parse := func(list []string, field string) []HostPort {
-		var out []HostPort
-		for _, s := range list {
-			hp, err := parseHostPort(s, 443)
-			if err != nil {
-				l.errorf(field, "%q: %v", s, err)
+	parseList := func(list []string, field string) []HostPort {
+		var hostPorts []HostPort
+		for _, entry := range list {
+			hostPort, parseError := parseHostPort(entry, 443)
+			if parseError != nil {
+				loader.addProblem(field, "%q: %v", entry, parseError)
 				continue
 			}
-			out = append(out, hp)
+			hostPorts = append(hostPorts, hostPort)
 		}
-		return out
+		return hostPorts
 	}
-	l.cfg.Egress.Allow = parse(raw.Allow, "egress.allow")
-	l.cfg.Egress.Deny = parse(raw.Deny, "egress.deny")
-	if !l.cfg.Egress.DefaultAllow && len(raw.Deny) > 0 {
-		l.warnf("egress.deny", "has no effect with default: deny")
+	loader.configuration.Egress.Allow = parseList(rawEgress.Allow, "egress.allow")
+	loader.configuration.Egress.Deny = parseList(rawEgress.Deny, "egress.deny")
+	if !loader.configuration.Egress.DefaultAllow && len(rawEgress.Deny) > 0 {
+		loader.addWarning("egress.deny", "has no effect with default: deny")
 	}
 }
 
 // parseHostPort parses "host", "host:port" or "[v6]:port".
-func parseHostPort(s string, defPort int) (HostPort, error) {
-	host, port := s, defPort
-	if i := strings.LastIndex(s, ":"); i >= 0 && (!strings.HasPrefix(s, "[") || strings.HasSuffix(s[:i], "]")) {
-		p, err := strconv.Atoi(s[i+1:])
-		if err != nil || p < 1 || p > 65535 || strconv.Itoa(p) != s[i+1:] {
+func parseHostPort(text string, defaultPort int) (HostPort, error) {
+	host, port := text, defaultPort
+	if colon := strings.LastIndex(text, ":"); colon >= 0 && (!strings.HasPrefix(text, "[") || strings.HasSuffix(text[:colon], "]")) {
+		parsedPort, convertError := strconv.Atoi(text[colon+1:])
+		if convertError != nil || parsedPort < 1 || parsedPort > 65535 || strconv.Itoa(parsedPort) != text[colon+1:] {
 			return HostPort{}, errors.New("invalid port")
 		}
-		host, port = s[:i], p
+		host, port = text[:colon], parsedPort
 	}
-	pat, err := hostmatch.Parse(host)
-	if err != nil {
-		return HostPort{}, err
+	pattern, parseError := hostmatch.Parse(host)
+	if parseError != nil {
+		return HostPort{}, parseError
 	}
-	return HostPort{Host: pat, Port: port}, nil
+	return HostPort{Host: pattern, Port: port}, nil
 }
 
 // parseTarget parses "scheme://host:port".
-func parseTarget(s string) (Target, error) {
-	scheme, rest, ok := strings.Cut(s, "://")
-	if !ok {
+func parseTarget(text string) (Target, error) {
+	scheme, rest, hasSeparator := strings.Cut(text, "://")
+	if !hasSeparator {
 		return Target{}, errors.New("must be scheme://host:port")
 	}
 	switch scheme {
@@ -308,154 +315,163 @@ func parseTarget(s string) (Target, error) {
 	if strings.ContainsAny(rest, "/?#@") {
 		return Target{}, errors.New("must be scheme://host:port, without path or user")
 	}
-	i := strings.LastIndex(rest, ":")
-	if i < 0 || strings.HasSuffix(rest, "]") {
+	if !strings.Contains(rest, ":") || strings.HasSuffix(rest, "]") {
 		return Target{}, errors.New("port is required")
 	}
-	hp, err := parseHostPort(rest, 0)
-	if err != nil {
-		return Target{}, err
+	hostPort, parseError := parseHostPort(rest, 0)
+	if parseError != nil {
+		return Target{}, parseError
 	}
-	return Target{Scheme: scheme, Host: hp.Host, Port: hp.Port}, nil
+	return Target{Scheme: scheme, Host: hostPort.Host, Port: hostPort.Port}, nil
 }
 
 // effective holds a rule's fields after inheritance.
 type effective struct {
-	agents       *[]string
-	target       *string
-	targets      *[]string
-	inject       *[]rawInject
-	privateCIDRs *[]string
-	caFile       *string
-	rewrite      *bool
-	logPath      *string
-	broad        *bool
+	agents           *[]string
+	target           *string
+	targets          *[]string
+	inject           *[]rawInject
+	privateCIDRs     *[]string
+	caFile           *string
+	rewriteResponses *bool
+	logPath          *string
+	broadSecret      *bool
 }
 
-func inherit(svc, rule *rawCommon) effective {
-	e := effective{svc.Agents, svc.Target, svc.Targets, svc.Inject, svc.PrivateCIDRs, svc.CAFile, svc.RewriteResponses, svc.LogPath, svc.BroadSecret}
+func inherit(service, rule *rawCommon) effective {
+	result := effective{
+		agents:           service.Agents,
+		target:           service.Target,
+		targets:          service.Targets,
+		inject:           service.Inject,
+		privateCIDRs:     service.PrivateCIDRs,
+		caFile:           service.CAFile,
+		rewriteResponses: service.RewriteResponses,
+		logPath:          service.LogPath,
+		broadSecret:      service.BroadSecret,
+	}
 	if rule == nil {
-		return e
+		return result
 	}
 	if rule.Agents != nil {
-		e.agents = rule.Agents
+		result.agents = rule.Agents
 	}
 	if rule.Target != nil || rule.Targets != nil {
-		e.target, e.targets = rule.Target, rule.Targets
+		result.target, result.targets = rule.Target, rule.Targets
 	}
 	if rule.Inject != nil {
-		e.inject = rule.Inject
+		result.inject = rule.Inject
 	}
 	if rule.PrivateCIDRs != nil {
-		e.privateCIDRs = rule.PrivateCIDRs
+		result.privateCIDRs = rule.PrivateCIDRs
 	}
 	if rule.CAFile != nil {
-		e.caFile = rule.CAFile
+		result.caFile = rule.CAFile
 	}
 	if rule.RewriteResponses != nil {
-		e.rewrite = rule.RewriteResponses
+		result.rewriteResponses = rule.RewriteResponses
 	}
 	if rule.LogPath != nil {
-		e.logPath = rule.LogPath
+		result.logPath = rule.LogPath
 	}
 	if rule.BroadSecret != nil {
-		e.broad = rule.BroadSecret
+		result.broadSecret = rule.BroadSecret
 	}
-	return e
+	return result
 }
 
-func (l *loader) loadService(where string, s *rawService) {
-	if s.Target != nil && s.Targets != nil {
-		l.errorf(where, "use target or targets, not both")
+func (loader *loader) loadService(where string, service *rawService) {
+	if service.Target != nil && service.Targets != nil {
+		loader.addProblem(where, "use target or targets, not both")
 	}
 	// Secrets of the service, by placeholder key ("" for {secret}).
-	svcSecrets := map[string]*secret.Value{}
+	serviceSecrets := map[string]*secret.Value{}
 	switch {
-	case s.Secret != nil && s.Secrets != nil:
-		l.errorf(where, "use secret or secrets, not both")
-	case s.Secret != nil:
-		l.loadSecret(where, s.Name, *s.Secret, svcSecrets, "")
-	case s.Secrets != nil:
-		keys := make([]string, 0, len(s.Secrets))
-		for k := range s.Secrets {
-			keys = append(keys, k)
+	case service.Secret != nil && service.Secrets != nil:
+		loader.addProblem(where, "use secret or secrets, not both")
+	case service.Secret != nil:
+		loader.loadSecret(where, service.Name, *service.Secret, serviceSecrets, "")
+	case service.Secrets != nil:
+		secretKeys := make([]string, 0, len(service.Secrets))
+		for secretKey := range service.Secrets {
+			secretKeys = append(secretKeys, secretKey)
 		}
-		slices.Sort(keys)
-		for _, k := range keys {
-			if !validName(k) || strings.Contains(k, ".") {
-				l.errorf(where, "secret key %q invalid", k)
+		slices.Sort(secretKeys)
+		for _, secretKey := range secretKeys {
+			if !validName(secretKey) || strings.Contains(secretKey, ".") {
+				loader.addProblem(where, "secret key %q invalid", secretKey)
 				continue
 			}
-			l.loadSecret(where, s.Name+"."+k, s.Secrets[k], svcSecrets, k)
+			loader.loadSecret(where, service.Name+"."+secretKey, service.Secrets[secretKey], serviceSecrets, secretKey)
 		}
 	}
-	used := map[string]bool{}
+	usedSecretKeys := map[string]bool{}
 
-	hasGrant := s.Methods != nil || s.Paths != nil || s.Git != nil
+	hasGrant := service.Methods != nil || service.Paths != nil || service.Git != nil
 	switch {
-	case s.Rules != nil && hasGrant:
-		l.errorf(where, "has rules and its own methods/paths/git; use one form")
+	case service.Rules != nil && hasGrant:
+		loader.addProblem(where, "has rules and its own methods/paths/git; use one form")
 		return
-	case s.Rules == nil && !hasGrant:
-		l.errorf(where, "service without grant: add rules, or methods and paths, or git (allow all only with methods: [\"*\"] and paths: [/])")
+	case service.Rules == nil && !hasGrant:
+		loader.addProblem(where, "service without grant: add rules, or methods and paths, or git (allow all only with methods: [\"*\"] and paths: [/])")
 		return
-	case s.Rules != nil && len(*s.Rules) == 0:
-		l.errorf(where, "service without grant: rules is empty")
+	case service.Rules != nil && len(*service.Rules) == 0:
+		loader.addProblem(where, "service without grant: rules is empty")
 		return
 	}
 
-	if s.Rules == nil {
-		l.addRule(where, s.Name, s.Name, &s.rawCommon, inherit(&s.rawCommon, nil), svcSecrets, used)
+	if service.Rules == nil {
+		loader.addRule(where, service.Name, service.Name, &service.rawCommon, inherit(&service.rawCommon, nil), serviceSecrets, usedSecretKeys)
 	} else {
-		seen := map[string]bool{}
-		for i := range *s.Rules {
-			r := &(*s.Rules)[i]
-			rw := fmt.Sprintf("%s rules[%d]", where, i)
-			if !validName(r.Name) {
-				l.errorf(rw, "name missing or invalid")
+		seenRules := map[string]bool{}
+		for index := range *service.Rules {
+			rule := &(*service.Rules)[index]
+			ruleWhere := fmt.Sprintf("%s rules[%d]", where, index)
+			if !validName(rule.Name) {
+				loader.addProblem(ruleWhere, "name missing or invalid")
 				continue
 			}
-			rw += " (" + r.Name + ")"
-			if seen[r.Name] {
-				l.errorf(rw, "duplicate rule name")
+			ruleWhere += " (" + rule.Name + ")"
+			if seenRules[rule.Name] {
+				loader.addProblem(ruleWhere, "duplicate rule name")
 				continue
 			}
-			seen[r.Name] = true
-			if r.Target != nil && r.Targets != nil {
-				l.errorf(rw, "use target or targets, not both")
+			seenRules[rule.Name] = true
+			if rule.Target != nil && rule.Targets != nil {
+				loader.addProblem(ruleWhere, "use target or targets, not both")
 			}
-			l.addRule(rw, s.Name, s.Name+"/"+r.Name, r, inherit(&s.rawCommon, r), svcSecrets, used)
+			loader.addRule(ruleWhere, service.Name, service.Name+"/"+rule.Name, rule, inherit(&service.rawCommon, rule), serviceSecrets, usedSecretKeys)
 		}
 	}
-	keys := make([]string, 0, len(svcSecrets))
-	for k := range svcSecrets {
-		keys = append(keys, k)
+	secretKeys := make([]string, 0, len(serviceSecrets))
+	for secretKey := range serviceSecrets {
+		secretKeys = append(secretKeys, secretKey)
 	}
-	slices.Sort(keys)
-	for _, k := range keys {
-		if !used[k] {
-			l.warnf(where, "secret %s is not used by any inject", svcSecrets[k].Name())
+	slices.Sort(secretKeys)
+	for _, secretKey := range secretKeys {
+		if !usedSecretKeys[secretKey] {
+			loader.addWarning(where, "secret %s is not used by any inject", serviceSecrets[secretKey].Name())
 		}
 	}
 }
 
-func (l *loader) loadSecret(where, name, p string, into map[string]*secret.Value, key string) {
-	if p == "" {
-		l.errorf(where, "secret path is empty")
+func (loader *loader) loadSecret(where, name, secretPath string, into map[string]*secret.Value, key string) {
+	if secretPath == "" {
+		loader.addProblem(where, "secret path is empty")
 		return
 	}
-	full := l.path(p)
-	v, err := l.opts.LoadSecret(name, full)
-	if err != nil {
-		l.errorf(where, "%v", err)
+	fullPath := loader.resolvePath(secretPath)
+	value, loadError := loader.options.LoadSecret(name, fullPath)
+	if loadError != nil {
+		loader.addProblem(where, "%v", loadError)
 		return
 	}
-	if v.Length() < secret.ShortLen {
-		l.warnf(where, "secret %s is shorter than %d bytes; redaction may mask unrelated text", name, secret.ShortLen)
+	if value.Length() < secret.ShortLen {
+		loader.addWarning(where, "secret %s is shorter than %d bytes; redaction may mask unrelated text", name, secret.ShortLen)
 	}
-	into[key] = v
-	l.secrets[name] = v
-	l.cfg.Files = append(l.cfg.Files, full)
+	into[key] = value
+	loader.secrets[name] = value
+	loader.configuration.Files = append(loader.configuration.Files, fullPath)
 }
 
 var deniedHeaders = map[string]bool{
@@ -463,416 +479,417 @@ var deniedHeaders = map[string]bool{
 	"Upgrade": true, "Te": true, "Trailer": true, "Keep-Alive": true, "Forwarded": true,
 }
 
-func validToken(s string) bool {
-	if s == "" {
+func isValidToken(text string) bool {
+	if text == "" {
 		return false
 	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !isTokenChar(c) {
+	for index := 0; index < len(text); index++ {
+		if !isTokenCharacter(text[index]) {
 			return false
 		}
 	}
 	return true
 }
 
-func (l *loader) addRule(where, service, id string, own *rawCommon, e effective, secrets map[string]*secret.Value, used map[string]bool) {
-	r := &Rule{ID: id, Service: service, agentSet: map[string]bool{}, RewriteResponses: true}
+func (loader *loader) addRule(where, service, id string, own *rawCommon, inherited effective, secrets map[string]*secret.Value, usedSecretKeys map[string]bool) {
+	rule := &Rule{ID: id, Service: service, agentSet: map[string]bool{}, RewriteResponses: true}
 
 	// agents
-	if e.agents == nil || len(*e.agents) == 0 {
-		l.errorf(where, "no agents (set agents on the service or rule)")
+	if inherited.agents == nil || len(*inherited.agents) == 0 {
+		loader.addProblem(where, "no agents (set agents on the service or rule)")
 	} else {
-		for _, a := range *e.agents {
-			if l.cfg.agents[a] == nil {
-				l.errorf(where, "unknown agent %q", a)
+		for _, agentName := range *inherited.agents {
+			if loader.configuration.agentsByName[agentName] == nil {
+				loader.addProblem(where, "unknown agent %q", agentName)
 				continue
 			}
-			if !r.agentSet[a] {
-				r.agentSet[a] = true
-				r.Agents = append(r.Agents, a)
+			if !rule.agentSet[agentName] {
+				rule.agentSet[agentName] = true
+				rule.Agents = append(rule.Agents, agentName)
 			}
 		}
-		slices.Sort(r.Agents)
+		slices.Sort(rule.Agents)
 	}
 
 	// targets
-	var targets []string
+	var targetTexts []string
 	switch {
-	case e.target != nil:
-		targets = []string{*e.target}
-	case e.targets != nil:
-		targets = *e.targets
+	case inherited.target != nil:
+		targetTexts = []string{*inherited.target}
+	case inherited.targets != nil:
+		targetTexts = *inherited.targets
 	}
-	if len(targets) == 0 {
-		l.errorf(where, "no target (set target or targets on the service or rule)")
+	if len(targetTexts) == 0 {
+		loader.addProblem(where, "no target (set target or targets on the service or rule)")
 	}
 	broad := false
 	plain := false
-	for _, ts := range targets {
-		t, err := parseTarget(ts)
-		if err != nil {
-			l.errorf(where, "target %q: %v", ts, err)
+	for _, targetText := range targetTexts {
+		ruleTarget, parseError := parseTarget(targetText)
+		if parseError != nil {
+			loader.addProblem(where, "target %q: %v", targetText, parseError)
 			continue
 		}
-		if t.Host.Kind() == hostmatch.Many {
+		if ruleTarget.Host.Kind() == hostmatch.Many {
 			broad = true
 		}
-		if schemeClass(t.Scheme) == "plain" {
+		if schemeClass(ruleTarget.Scheme) == "plain" {
 			plain = true
 		}
-		r.Targets = append(r.Targets, t)
+		rule.Targets = append(rule.Targets, ruleTarget)
 	}
 
 	// inject
-	if e.inject != nil {
-		l.compileInject(where, *e.inject, secrets, used, r)
+	if inherited.inject != nil {
+		loader.compileInject(where, *inherited.inject, secrets, usedSecretKeys, rule)
 	}
-	if r.UsesSecret() && plain {
-		l.errorf(where, "secret over http/ws is not allowed; use https/wss targets")
+	if rule.UsesSecret() && plain {
+		loader.addProblem(where, "secret over http/ws is not allowed; use https/wss targets")
 	}
-	if e.broad != nil {
-		r.BroadSecret = *e.broad
+	if inherited.broadSecret != nil {
+		rule.BroadSecret = *inherited.broadSecret
 	}
-	if r.UsesSecret() && broad && !r.BroadSecret {
-		l.errorf(where, "\"**\" target with a secret needs broad_secret: true")
+	if rule.UsesSecret() && broad && !rule.BroadSecret {
+		loader.addProblem(where, "\"**\" target with a secret needs broad_secret: true")
 	}
 
 	// private_cidrs
-	if e.privateCIDRs != nil {
-		for _, c := range *e.privateCIDRs {
-			p, err := parsePrefix(c)
-			if err != nil {
-				l.errorf(where, "private_cidrs %q: not an IP address or CIDR", c)
+	if inherited.privateCIDRs != nil {
+		for _, cidr := range *inherited.privateCIDRs {
+			prefix, parseError := parsePrefix(cidr)
+			if parseError != nil {
+				loader.addProblem(where, "private_cidrs %q: not an IP address or CIDR", cidr)
 				continue
 			}
-			r.PrivateCIDRs = append(r.PrivateCIDRs, p)
+			rule.PrivateCIDRs = append(rule.PrivateCIDRs, prefix)
 		}
 	}
 
 	// ca_file
-	if e.caFile != nil {
-		data, err := l.opts.ReadFile(l.path(*e.caFile))
-		if err != nil {
-			l.errorf(where, "ca_file: %s", pathErr(err))
+	if inherited.caFile != nil {
+		data, readError := loader.options.ReadFile(loader.resolvePath(*inherited.caFile))
+		if readError != nil {
+			loader.addProblem(where, "ca_file: %s", describePathError(readError))
 		} else {
 			pool := x509.NewCertPool()
 			if !pool.AppendCertsFromPEM(data) {
-				l.errorf(where, "ca_file: no PEM certificates found")
+				loader.addProblem(where, "ca_file: no PEM certificates found")
 			}
-			r.RootCAs = pool
-			l.cfg.Files = append(l.cfg.Files, l.path(*e.caFile))
+			rule.RootCAs = pool
+			loader.configuration.Files = append(loader.configuration.Files, loader.resolvePath(*inherited.caFile))
 		}
 	}
 
-	if e.rewrite != nil {
-		r.RewriteResponses = *e.rewrite
+	if inherited.rewriteResponses != nil {
+		rule.RewriteResponses = *inherited.rewriteResponses
 	}
-	if e.logPath != nil {
-		switch *e.logPath {
+	if inherited.logPath != nil {
+		switch *inherited.logPath {
 		case "full":
 		case "prefix":
-			r.LogPathPrefix = true
+			rule.LogPathPrefix = true
 		default:
-			l.errorf(where, "log_path must be full or prefix")
+			loader.addProblem(where, "log_path must be full or prefix")
 		}
 	}
 
 	// grants (never inherited)
-	l.compileGrants(where, own, r)
+	loader.compileGrants(where, own, rule)
 
-	l.cfg.Rules = append(l.cfg.Rules, r)
+	loader.configuration.Rules = append(loader.configuration.Rules, rule)
 }
 
-func (l *loader) compileInject(where string, list []rawInject, secrets map[string]*secret.Value, used map[string]bool, r *Rule) {
+func (loader *loader) compileInject(where string, list []rawInject, secrets map[string]*secret.Value, usedSecretKeys map[string]bool, rule *Rule) {
 	seenHeader := map[string]bool{}
 	seenQuery := map[string]bool{}
-	subproto := false
-	for i, ri := range list {
-		iw := fmt.Sprintf("%s inject[%d]", where, i)
+	seenSubprotocol := false
+	for index, rawEntry := range list {
+		entryWhere := fmt.Sprintf("%s inject[%d]", where, index)
 		kinds := 0
-		if ri.Header != "" {
+		if rawEntry.Header != "" {
 			kinds++
 		}
-		if ri.Query != "" {
+		if rawEntry.Query != "" {
 			kinds++
 		}
-		if ri.WSSubprotocol != nil {
+		if rawEntry.WebSocketSubprotocol != nil {
 			kinds++
 		}
-		if ri.Basic != nil {
+		if rawEntry.Basic != nil {
 			kinds++
 		}
 		if kinds != 1 {
-			l.errorf(iw, "needs exactly one of header, query, ws_subprotocol, basic")
+			loader.addProblem(entryWhere, "needs exactly one of header, query, ws_subprotocol, basic")
 			continue
 		}
-		var in Inject
-		var err error
+		var injection Inject
+		var templateError error
 		switch {
-		case ri.Header != "":
-			name := textproto.CanonicalMIMEHeaderKey(ri.Header)
+		case rawEntry.Header != "":
+			name := textproto.CanonicalMIMEHeaderKey(rawEntry.Header)
 			switch {
-			case !validToken(ri.Header):
-				l.errorf(iw, "invalid header name")
+			case !isValidToken(rawEntry.Header):
+				loader.addProblem(entryWhere, "invalid header name")
 				continue
 			case deniedHeaders[name] || strings.HasPrefix(name, "Proxy-") || strings.HasPrefix(name, "X-Forwarded-"):
-				l.errorf(iw, "header %s cannot be injected", name)
+				loader.addProblem(entryWhere, "header %s cannot be injected", name)
 				continue
-			case ri.Value == nil:
-				l.errorf(iw, "header needs a value")
+			case rawEntry.Value == nil:
+				loader.addProblem(entryWhere, "header needs a value")
 				continue
 			}
-			in = Inject{Kind: InjectHeader, Name: name}
-			in.Value, err = l.template(*ri.Value, secrets, used)
+			injection = Inject{Kind: InjectHeader, Name: name}
+			injection.Value, templateError = loader.template(*rawEntry.Value, secrets, usedSecretKeys)
 			if seenHeader[name] {
-				l.errorf(iw, "header %s injected twice", name)
+				loader.addProblem(entryWhere, "header %s injected twice", name)
 			}
 			seenHeader[name] = true
-		case ri.Query != "":
-			if ri.Value == nil {
-				l.errorf(iw, "query needs a value")
+		case rawEntry.Query != "":
+			if rawEntry.Value == nil {
+				loader.addProblem(entryWhere, "query needs a value")
 				continue
 			}
-			if strings.ContainsAny(ri.Query, "&=#?% ") || hasCtl(ri.Query) {
-				l.errorf(iw, "invalid query parameter name")
+			if strings.ContainsAny(rawEntry.Query, "&=#?% ") || hasControlCharacter(rawEntry.Query) {
+				loader.addProblem(entryWhere, "invalid query parameter name")
 				continue
 			}
-			in = Inject{Kind: InjectQuery, Name: ri.Query}
-			in.Value, err = l.template(*ri.Value, secrets, used)
-			key := strings.ToLower(ri.Query)
-			if seenQuery[key] {
-				l.errorf(iw, "query parameter %s injected twice", ri.Query)
+			injection = Inject{Kind: InjectQuery, Name: rawEntry.Query}
+			injection.Value, templateError = loader.template(*rawEntry.Value, secrets, usedSecretKeys)
+			lowerName := strings.ToLower(rawEntry.Query)
+			if seenQuery[lowerName] {
+				loader.addProblem(entryWhere, "query parameter %s injected twice", rawEntry.Query)
 			}
-			seenQuery[key] = true
-		case ri.WSSubprotocol != nil:
-			if ri.Value != nil {
-				l.errorf(iw, "ws_subprotocol takes its value directly, not value")
+			seenQuery[lowerName] = true
+		case rawEntry.WebSocketSubprotocol != nil:
+			if rawEntry.Value != nil {
+				loader.addProblem(entryWhere, "ws_subprotocol takes its value directly, not value")
 			}
-			in = Inject{Kind: InjectWSSubprotocol, Name: "Sec-Websocket-Protocol"}
-			in.Value, err = l.template(*ri.WSSubprotocol, secrets, used)
-			if subproto || seenHeader[in.Name] {
-				l.errorf(iw, "Sec-WebSocket-Protocol injected twice")
+			injection = Inject{Kind: InjectWSSubprotocol, Name: "Sec-Websocket-Protocol"}
+			injection.Value, templateError = loader.template(*rawEntry.WebSocketSubprotocol, secrets, usedSecretKeys)
+			if seenSubprotocol || seenHeader[injection.Name] {
+				loader.addProblem(entryWhere, "Sec-WebSocket-Protocol injected twice")
 			}
-			subproto = true
-		case ri.Basic != nil:
-			if ri.Value != nil {
-				l.errorf(iw, "basic takes user and password, not value")
+			seenSubprotocol = true
+		case rawEntry.Basic != nil:
+			if rawEntry.Value != nil {
+				loader.addProblem(entryWhere, "basic takes user and password, not value")
 			}
-			if ri.Basic.User == nil || ri.Basic.Password == nil {
-				l.errorf(iw, "basic needs user and password (user may be \"\")")
+			if rawEntry.Basic.User == nil || rawEntry.Basic.Password == nil {
+				loader.addProblem(entryWhere, "basic needs user and password (user may be \"\")")
 				continue
 			}
-			in = Inject{Kind: InjectBasic, Name: "Authorization"}
-			in.User, err = l.template(*ri.Basic.User, secrets, used)
-			if err == nil {
-				if strings.Contains(*ri.Basic.User, ":") {
-					err = errors.New("basic user must not contain \":\"")
+			injection = Inject{Kind: InjectBasic, Name: "Authorization"}
+			injection.User, templateError = loader.template(*rawEntry.Basic.User, secrets, usedSecretKeys)
+			if templateError == nil {
+				if strings.Contains(*rawEntry.Basic.User, ":") {
+					templateError = errors.New("basic user must not contain \":\"")
 				} else {
-					in.Value, err = l.template(*ri.Basic.Password, secrets, used)
+					injection.Value, templateError = loader.template(*rawEntry.Basic.Password, secrets, usedSecretKeys)
 				}
 			}
-			if seenHeader[in.Name] {
-				l.errorf(iw, "Authorization injected twice")
+			if seenHeader[injection.Name] {
+				loader.addProblem(entryWhere, "Authorization injected twice")
 			}
-			seenHeader[in.Name] = true
+			seenHeader[injection.Name] = true
 		}
-		if err != nil {
-			l.errorf(iw, "%v", err)
+		if templateError != nil {
+			loader.addProblem(entryWhere, "%v", templateError)
 			continue
 		}
-		r.Inject = append(r.Inject, in)
+		rule.Inject = append(rule.Inject, injection)
 	}
-	seen := map[string]bool{}
-	for _, in := range r.Inject {
-		for _, s := range append(in.Value.Secrets(), in.User.Secrets()...) {
-			if !seen[s.Name()] {
-				seen[s.Name()] = true
-				r.Secrets = append(r.Secrets, s)
+	seenSecrets := map[string]bool{}
+	for _, injection := range rule.Inject {
+		for _, usedSecret := range append(injection.Value.Secrets(), injection.User.Secrets()...) {
+			if !seenSecrets[usedSecret.Name()] {
+				seenSecrets[usedSecret.Name()] = true
+				rule.Secrets = append(rule.Secrets, usedSecret)
 			}
 		}
 	}
-	slices.SortFunc(r.Secrets, func(a, b *secret.Value) int { return strings.Compare(a.Name(), b.Name()) })
+	slices.SortFunc(rule.Secrets, func(first, second *secret.Value) int {
+		return strings.Compare(first.Name(), second.Name())
+	})
 }
 
-func hasCtl(s string) bool {
-	return strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f })
+func hasControlCharacter(text string) bool {
+	return strings.ContainsFunc(text, func(character rune) bool { return character < 0x20 || character == 0x7f })
 }
 
 // template parses "{secret}" and "{secret.key}" placeholders.
-func (l *loader) template(s string, secrets map[string]*secret.Value, used map[string]bool) (Template, error) {
-	if hasCtl(s) {
+func (loader *loader) template(text string, secrets map[string]*secret.Value, usedSecretKeys map[string]bool) (Template, error) {
+	if hasControlCharacter(text) {
 		return Template{}, errors.New("value contains control characters")
 	}
-	var t Template
-	rest := s
+	var template Template
+	rest := text
 	for {
-		i := strings.Index(rest, "{secret")
-		if i < 0 {
+		start := strings.Index(rest, "{secret")
+		if start < 0 {
 			if rest != "" {
-				t.Parts = append(t.Parts, TemplatePart{Literal: rest})
+				template.Parts = append(template.Parts, TemplatePart{Literal: rest})
 			}
-			return t, nil
+			return template, nil
 		}
-		if i > 0 {
-			t.Parts = append(t.Parts, TemplatePart{Literal: rest[:i]})
+		if start > 0 {
+			template.Parts = append(template.Parts, TemplatePart{Literal: rest[:start]})
 		}
-		end := strings.IndexByte(rest[i:], '}')
+		end := strings.IndexByte(rest[start:], '}')
 		if end < 0 {
 			return Template{}, errors.New("unterminated {secret placeholder")
 		}
-		ph := rest[i+1 : i+end] // "secret" or "secret.key"
-		key, ok := strings.CutPrefix(ph, "secret.")
-		if !ok {
-			if ph != "secret" {
-				return Template{}, fmt.Errorf("unknown placeholder {%s}", ph)
+		placeholder := rest[start+1 : start+end] // "secret" or "secret.key"
+		key, hasKey := strings.CutPrefix(placeholder, "secret.")
+		if !hasKey {
+			if placeholder != "secret" {
+				return Template{}, fmt.Errorf("unknown placeholder {%s}", placeholder)
 			}
 			key = ""
 		}
-		v := secrets[key]
-		if v == nil {
+		value := secrets[key]
+		if value == nil {
 			if key == "" {
 				return Template{}, errors.New("{secret} needs secret: on the service")
 			}
 			return Template{}, fmt.Errorf("{secret.%s} needs secrets: {%s: …} on the service", key, key)
 		}
-		used[key] = true
-		t.Parts = append(t.Parts, TemplatePart{Secret: v})
-		rest = rest[i+end+1:]
+		usedSecretKeys[key] = true
+		template.Parts = append(template.Parts, TemplatePart{Secret: value})
+		rest = rest[start+end+1:]
 	}
 }
 
-func (l *loader) compileGrants(where string, c *rawCommon, r *Rule) {
-	if c.Methods != nil || c.Paths != nil {
-		if c.Methods == nil || c.Paths == nil || len(*c.Methods) == 0 || len(*c.Paths) == 0 {
-			l.errorf(where, "methods and paths must both be given and not empty")
+func (loader *loader) compileGrants(where string, common *rawCommon, rule *Rule) {
+	if common.Methods != nil || common.Paths != nil {
+		if common.Methods == nil || common.Paths == nil || len(*common.Methods) == 0 || len(*common.Paths) == 0 {
+			loader.addProblem(where, "methods and paths must both be given and not empty")
 		} else {
 			var methods []string
 			anyMethod := false
-			for _, m := range *c.Methods {
+			for _, method := range *common.Methods {
 				switch {
-				case m == "*":
+				case method == "*":
 					anyMethod = true
-				case m == "CONNECT":
-					l.errorf(where, "method CONNECT is not allowed in rules")
-				case !validToken(m) || strings.ToUpper(m) != m:
-					l.errorf(where, "method %q must be an upper-case HTTP method", m)
-				case !slices.Contains(methods, m):
-					methods = append(methods, m)
+				case method == "CONNECT":
+					loader.addProblem(where, "method CONNECT is not allowed in rules")
+				case !isValidToken(method) || strings.ToUpper(method) != method:
+					loader.addProblem(where, "method %q must be an upper-case HTTP method", method)
+				case !slices.Contains(methods, method):
+					methods = append(methods, method)
 				}
 			}
 			if anyMethod && len(methods) > 0 {
-				l.errorf(where, "\"*\" must be the only method")
+				loader.addProblem(where, "\"*\" must be the only method")
 			}
 			slices.Sort(methods)
-			for _, p := range *c.Paths {
-				pp, err := parsePathPattern(p)
-				if err != nil {
-					l.errorf(where, "path %q: %v", p, err)
+			for _, pathText := range *common.Paths {
+				pathPattern, parseError := parsePathPattern(pathText)
+				if parseError != nil {
+					loader.addProblem(where, "path %q: %v", pathText, parseError)
 					continue
 				}
-				r.Grants = append(r.Grants, Grant{Methods: methods, AnyMethod: anyMethod, Path: pp})
+				rule.Grants = append(rule.Grants, Grant{Methods: methods, AnyMethod: anyMethod, Path: pathPattern})
 			}
 		}
 	}
-	if c.Git != nil {
-		g := &Git{}
-		if len(c.Git.Repos) == 0 {
-			l.errorf(where, "git.repos must not be empty")
+	if common.Git != nil {
+		git := &Git{}
+		if len(common.Git.Repositories) == 0 {
+			loader.addProblem(where, "git.repos must not be empty")
 		}
-		for _, s := range c.Git.Repos {
-			rp, err := parseRepoPattern(s)
-			if err != nil {
-				l.errorf(where, "git.repos %q: %v", s, err)
+		for _, repositoryText := range common.Git.Repositories {
+			repositoryPattern, parseError := parseRepoPattern(repositoryText)
+			if parseError != nil {
+				loader.addProblem(where, "git.repos %q: %v", repositoryText, parseError)
 				continue
 			}
-			g.Repos = append(g.Repos, rp)
+			git.Repos = append(git.Repos, repositoryPattern)
 		}
-		if c.Git.Fetch != nil {
-			g.Fetch = *c.Git.Fetch
+		if common.Git.Fetch != nil {
+			git.Fetch = *common.Git.Fetch
 		}
-		if c.Git.PushRefs != nil {
-			for _, ref := range *c.Git.PushRefs {
-				if err := checkRefPattern(ref); err != nil {
-					l.errorf(where, "git.push_refs %q: %v", ref, err)
+		if common.Git.PushRefs != nil {
+			for _, ref := range *common.Git.PushRefs {
+				if patternError := checkRefPattern(ref); patternError != nil {
+					loader.addProblem(where, "git.push_refs %q: %v", ref, patternError)
 					continue
 				}
-				g.PushRefs = append(g.PushRefs, ref)
+				git.PushRefs = append(git.PushRefs, ref)
 			}
 		}
-		if !g.Fetch && len(g.PushRefs) == 0 {
-			l.errorf(where, "git grants nothing: set fetch: true or push_refs")
+		if !git.Fetch && len(git.PushRefs) == 0 {
+			loader.addProblem(where, "git grants nothing: set fetch: true or push_refs")
 		}
-		r.Git = g
+		rule.Git = git
 	}
-	if len(r.Grants) == 0 && r.Git == nil && c.Methods == nil && c.Git == nil {
-		l.errorf(where, "rule without grant: add methods and paths, or git")
+	if len(rule.Grants) == 0 && rule.Git == nil && common.Methods == nil && common.Git == nil {
+		loader.addProblem(where, "rule without grant: add methods and paths, or git")
 	}
 }
 
-func parsePathPattern(s string) (PathPattern, error) {
-	if !strings.HasPrefix(s, "/") {
+func parsePathPattern(text string) (PathPattern, error) {
+	if !strings.HasPrefix(text, "/") {
 		return PathPattern{}, errors.New("must start with /")
 	}
-	pp := PathPattern{Text: s}
-	body := s[1:]
+	pattern := PathPattern{Text: text}
+	body := text[1:]
 	if body == "" {
-		pp.Prefix = true
-		return pp, nil
+		pattern.Prefix = true
+		return pattern, nil
 	}
 	if strings.HasSuffix(body, "/") {
-		pp.Prefix = true
+		pattern.Prefix = true
 		body = strings.TrimSuffix(body, "/")
 	}
-	for _, seg := range strings.Split(body, "/") {
-		d, err := url.PathUnescape(seg)
+	for _, segment := range strings.Split(body, "/") {
+		decoded, unescapeError := url.PathUnescape(segment)
 		switch {
-		case err != nil:
+		case unescapeError != nil:
 			return PathPattern{}, errors.New("invalid percent encoding")
-		case seg == "":
+		case segment == "":
 			return PathPattern{}, errors.New("empty segment (//)")
-		case d == "." || d == "..":
+		case decoded == "." || decoded == "..":
 			return PathPattern{}, errors.New("dot segment")
-		case seg != "*" && strings.Contains(seg, "*"):
+		case segment != "*" && strings.Contains(segment, "*"):
 			return PathPattern{}, errors.New("\"*\" only as a whole segment")
-		case hasCtl(d):
+		case hasControlCharacter(decoded):
 			return PathPattern{}, errors.New("control character")
 		}
-		pp.Segments = append(pp.Segments, d)
+		pattern.Segments = append(pattern.Segments, decoded)
 	}
-	return pp, nil
+	return pattern, nil
 }
 
-func parseRepoPattern(s string) (RepoPattern, error) {
-	s = strings.Trim(s, "/")
-	if s == "" {
+func parseRepoPattern(text string) (RepoPattern, error) {
+	text = strings.Trim(text, "/")
+	if text == "" {
 		return RepoPattern{}, errors.New("empty")
 	}
-	rp := RepoPattern{Text: s}
-	segs := strings.Split(s, "/")
-	segs[len(segs)-1] = strings.TrimSuffix(segs[len(segs)-1], ".git")
-	for _, seg := range segs {
+	pattern := RepoPattern{Text: text}
+	segments := strings.Split(text, "/")
+	segments[len(segments)-1] = strings.TrimSuffix(segments[len(segments)-1], ".git")
+	for _, segment := range segments {
 		switch {
-		case seg == "":
+		case segment == "":
 			return RepoPattern{}, errors.New("empty segment")
-		case seg == "." || seg == "..":
+		case segment == "." || segment == "..":
 			return RepoPattern{}, errors.New("dot segment")
-		case seg != "*" && strings.ContainsAny(seg, "*?[]\\"):
+		case segment != "*" && strings.ContainsAny(segment, "*?[]\\"):
 			return RepoPattern{}, errors.New("\"*\" only as a whole segment")
 		}
 	}
-	rp.Segments = segs
-	return rp, nil
+	pattern.Segments = segments
+	return pattern, nil
 }
 
-func checkRefPattern(s string) error {
-	if !strings.HasPrefix(s, "refs/") {
+func checkRefPattern(pattern string) error {
+	if !strings.HasPrefix(pattern, "refs/") {
 		return errors.New("must start with refs/")
 	}
-	if strings.ContainsAny(s, "?[]\\") || strings.Contains(s, "..") || strings.Contains(s, "//") {
+	if strings.ContainsAny(pattern, "?[]\\") || strings.Contains(pattern, "..") || strings.Contains(pattern, "//") {
 		return errors.New("only \"*\" is allowed as wildcard")
 	}
-	if _, err := path.Match(s, "refs/x"); err != nil {
+	if _, matchError := path.Match(pattern, "refs/x"); matchError != nil {
 		return errors.New("invalid pattern")
 	}
 	return nil
@@ -881,28 +898,30 @@ func checkRefPattern(s string) error {
 // checkConflicts rejects pairs of rules that would tie at run time: the
 // same agents, scheme class, host pattern and port, and an identical path
 // pattern with overlapping methods (or an identical git repo pattern).
-func (l *loader) checkConflicts() {
-	rules := l.cfg.Rules
-	for i := 0; i < len(rules); i++ {
-		for j := i + 1; j < len(rules); j++ {
-			a, b := rules[i], rules[j]
-			if !slices.ContainsFunc(a.Agents, b.AllowsAgent) {
+func (loader *loader) checkConflicts() {
+	rules := loader.configuration.Rules
+	for firstIndex := 0; firstIndex < len(rules); firstIndex++ {
+		for secondIndex := firstIndex + 1; secondIndex < len(rules); secondIndex++ {
+			first, second := rules[firstIndex], rules[secondIndex]
+			if !slices.ContainsFunc(first.Agents, second.AllowsAgent) {
 				continue
 			}
-			if !targetsOverlap(a, b) {
+			if !targetsOverlap(first, second) {
 				continue
 			}
-			if p := grantsOverlap(a, b); p != "" {
-				l.errorf("", "rules %s and %s overlap equally specific (%s); make one more specific or merge them", a.ID, b.ID, p)
+			if overlap := grantsOverlap(first, second); overlap != "" {
+				loader.addProblem("", "rules %s and %s overlap equally specific (%s); make one more specific or merge them", first.ID, second.ID, overlap)
 			}
 		}
 	}
 }
 
-func targetsOverlap(a, b *Rule) bool {
-	for _, ta := range a.Targets {
-		for _, tb := range b.Targets {
-			if schemeClass(ta.Scheme) == schemeClass(tb.Scheme) && ta.Port == tb.Port && ta.Host.String() == tb.Host.String() {
+func targetsOverlap(first, second *Rule) bool {
+	for _, firstTarget := range first.Targets {
+		for _, secondTarget := range second.Targets {
+			if schemeClass(firstTarget.Scheme) == schemeClass(secondTarget.Scheme) &&
+				firstTarget.Port == secondTarget.Port &&
+				firstTarget.Host.String() == secondTarget.Host.String() {
 				return true
 			}
 		}
@@ -910,22 +929,22 @@ func targetsOverlap(a, b *Rule) bool {
 	return false
 }
 
-func grantsOverlap(a, b *Rule) string {
-	for _, ga := range a.Grants {
-		for _, gb := range b.Grants {
-			if ga.Path.Text != gb.Path.Text {
+func grantsOverlap(first, second *Rule) string {
+	for _, firstGrant := range first.Grants {
+		for _, secondGrant := range second.Grants {
+			if firstGrant.Path.Text != secondGrant.Path.Text {
 				continue
 			}
-			if ga.AnyMethod || gb.AnyMethod || slices.ContainsFunc(ga.Methods, gb.AllowsMethod) {
-				return "path " + ga.Path.Text
+			if firstGrant.AnyMethod || secondGrant.AnyMethod || slices.ContainsFunc(firstGrant.Methods, secondGrant.AllowsMethod) {
+				return "path " + firstGrant.Path.Text
 			}
 		}
 	}
-	if a.Git != nil && b.Git != nil {
-		for _, ra := range a.Git.Repos {
-			for _, rb := range b.Git.Repos {
-				if strings.Join(ra.Segments, "/") == strings.Join(rb.Segments, "/") {
-					return "git repos " + ra.Text
+	if first.Git != nil && second.Git != nil {
+		for _, firstRepository := range first.Git.Repos {
+			for _, secondRepository := range second.Git.Repos {
+				if strings.Join(firstRepository.Segments, "/") == strings.Join(secondRepository.Segments, "/") {
+					return "git repos " + firstRepository.Text
 				}
 			}
 		}
@@ -933,6 +952,7 @@ func grantsOverlap(a, b *Rule) string {
 	return ""
 }
 
-func isTokenChar(c byte) bool {
-	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0
+func isTokenCharacter(character byte) bool {
+	return character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z' ||
+		character >= '0' && character <= '9' || strings.IndexByte("!#$%&'*+-.^_`|~", character) >= 0
 }

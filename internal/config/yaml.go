@@ -71,11 +71,11 @@ type rawService struct {
 }
 
 type rawInject struct {
-	Header        string    `yaml:"header"`
-	Query         string    `yaml:"query"`
-	Value         *string   `yaml:"value"`
-	WSSubprotocol *string   `yaml:"ws_subprotocol"`
-	Basic         *rawBasic `yaml:"basic"`
+	Header               string    `yaml:"header"`
+	Query                string    `yaml:"query"`
+	Value                *string   `yaml:"value"`
+	WebSocketSubprotocol *string   `yaml:"ws_subprotocol"`
+	Basic                *rawBasic `yaml:"basic"`
 }
 
 type rawBasic struct {
@@ -84,86 +84,88 @@ type rawBasic struct {
 }
 
 type rawGit struct {
-	Repos    []string  `yaml:"repos"`
-	Fetch    *bool     `yaml:"fetch"`
-	PushRefs *[]string `yaml:"push_refs"`
+	Repositories []string  `yaml:"repos"`
+	Fetch        *bool     `yaml:"fetch"`
+	PushRefs     *[]string `yaml:"push_refs"`
 }
 
-// yaml11Bools are plain scalars that YAML 1.1 reads as booleans. They must
-// be quoted, so that nobody wonders what they mean.
-var yaml11Bools = map[string]bool{
+// yaml11Booleans are plain scalars that YAML 1.1 reads as booleans. They
+// must be quoted, so that nobody wonders what they mean.
+var yaml11Booleans = map[string]bool{
 	"y": true, "n": true, "yes": true, "no": true, "on": true, "off": true,
 }
 
 // decodeStrict parses one YAML document with the strict rules: no anchors,
 // aliases, tags, merge keys or duplicate keys, no YAML 1.1 booleans, no
 // unknown fields, exactly one document.
-func decodeStrict(data []byte, out any) error {
-	var doc yaml.Node
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	if err := dec.Decode(&doc); err != nil {
-		if errors.Is(err, io.EOF) {
+func decodeStrict(data []byte, destination any) error {
+	var document yaml.Node
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	if decodeError := decoder.Decode(&document); decodeError != nil {
+		if errors.Is(decodeError, io.EOF) {
 			return errors.New("empty configuration")
 		}
-		return cleanYAMLError(err)
+		return cleanYAMLError(decodeError)
 	}
-	var extra yaml.Node
-	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+	var extraDocument yaml.Node
+	if secondDecodeError := decoder.Decode(&extraDocument); !errors.Is(secondDecodeError, io.EOF) {
 		return errors.New("more than one YAML document")
 	}
 	var problems []string
-	checkNode(&doc, &problems)
+	checkNode(&document, &problems)
 	if len(problems) > 0 {
 		return errors.New(strings.Join(problems, "\n"))
 	}
-	dec = yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true)
-	if err := dec.Decode(out); err != nil {
-		return cleanYAMLError(err)
+	decoder = yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	if decodeError := decoder.Decode(destination); decodeError != nil {
+		return cleanYAMLError(decodeError)
 	}
 	return nil
 }
 
-func checkNode(n *yaml.Node, problems *[]string) {
-	at := func(msg string) { *problems = append(*problems, fmt.Sprintf("line %d: %s", n.Line, msg)) }
-	if n.Anchor != "" {
-		at("anchors (&) are not allowed")
+func checkNode(node *yaml.Node, problems *[]string) {
+	report := func(message string) {
+		*problems = append(*problems, fmt.Sprintf("line %d: %s", node.Line, message))
 	}
-	if n.Style&yaml.TaggedStyle != 0 {
-		at("tags (!) are not allowed")
+	if node.Anchor != "" {
+		report("anchors (&) are not allowed")
 	}
-	switch n.Kind {
+	if node.Style&yaml.TaggedStyle != 0 {
+		report("tags (!) are not allowed")
+	}
+	switch node.Kind {
 	case yaml.AliasNode:
-		at("aliases (*) are not allowed; quote patterns that start with \"*\"")
+		report("aliases (*) are not allowed; quote patterns that start with \"*\"")
 		return
 	case yaml.ScalarNode:
-		if n.Style == 0 && yaml11Bools[strings.ToLower(n.Value)] {
-			at(fmt.Sprintf("ambiguous value %q: use true/false or quote it", n.Value))
+		if node.Style == 0 && yaml11Booleans[strings.ToLower(node.Value)] {
+			report(fmt.Sprintf("ambiguous value %q: use true/false or quote it", node.Value))
 		}
 	case yaml.MappingNode:
-		seen := map[string]bool{}
-		for i := 0; i+1 < len(n.Content); i += 2 {
-			k := n.Content[i]
-			if k.Value == "<<" {
-				*problems = append(*problems, fmt.Sprintf("line %d: merge keys (<<) are not allowed", k.Line))
+		seenKeys := map[string]bool{}
+		for index := 0; index+1 < len(node.Content); index += 2 {
+			key := node.Content[index]
+			if key.Value == "<<" {
+				*problems = append(*problems, fmt.Sprintf("line %d: merge keys (<<) are not allowed", key.Line))
 			}
-			if seen[k.Value] {
-				*problems = append(*problems, fmt.Sprintf("line %d: duplicate key %q", k.Line, k.Value))
+			if seenKeys[key.Value] {
+				*problems = append(*problems, fmt.Sprintf("line %d: duplicate key %q", key.Line, key.Value))
 			}
-			seen[k.Value] = true
+			seenKeys[key.Value] = true
 		}
 	}
-	for _, c := range n.Content {
-		checkNode(c, problems)
+	for _, child := range node.Content {
+		checkNode(child, problems)
 	}
 }
 
 // cleanYAMLError drops the "yaml: " prefix and internal type names.
-func cleanYAMLError(err error) error {
-	s := strings.ReplaceAll(err.Error(), "yaml: ", "")
-	s = strings.TrimPrefix(s, "unmarshal errors:\n  ")
-	s = typeName.ReplaceAllString(s, "")
-	return errors.New(s)
+func cleanYAMLError(yamlError error) error {
+	message := strings.ReplaceAll(yamlError.Error(), "yaml: ", "")
+	message = strings.TrimPrefix(message, "unmarshal errors:\n  ")
+	message = internalTypeName.ReplaceAllString(message, "")
+	return errors.New(message)
 }
 
-var typeName = regexp.MustCompile(` in type config\.\w+`)
+var internalTypeName = regexp.MustCompile(` in type config\.\w+`)

@@ -15,17 +15,17 @@ import (
 )
 
 const (
-	hashA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	hashB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	hashPersonal = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	hashWork     = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 )
 
-func fakeOpts() Options {
+func fakeOptions() Options {
 	return Options{
-		LoadSecret: func(name, p string) (*secret.Value, error) {
-			if strings.Contains(p, "missing") {
+		LoadSecret: func(name, secretPath string) (*secret.Value, error) {
+			if strings.Contains(secretPath, "missing") {
 				return nil, errors.New("secret \"" + name + "\": file does not exist")
 			}
-			return secret.New(name, []byte("value-"+filepath.Base(p)+"-long")), nil
+			return secret.New(name, []byte("value-"+filepath.Base(secretPath)+"-long")), nil
 		},
 		ReadFile: func(string) ([]byte, error) { return nil, os.ErrNotExist },
 	}
@@ -34,54 +34,54 @@ func fakeOpts() Options {
 const header = `
 version: 1
 agents:
-  personal: {token_sha256: "` + hashA + `"}
-  work: {token_sha256: "` + hashB + `", sources: [10.0.0.11, 10.1.0.0/16]}
+  personal: {token_sha256: "` + hashPersonal + `"}
+  work: {token_sha256: "` + hashWork + `", sources: [10.0.0.11, 10.1.0.0/16]}
 `
 
-func mustParse(t *testing.T, services string) *Config {
-	t.Helper()
-	cfg, err := Parse([]byte(header+services), "/etc/secretkeeper", fakeOpts())
-	if err != nil {
-		t.Fatalf("parse: %v", err)
+func mustParse(test *testing.T, services string) *Config {
+	test.Helper()
+	configuration, loadError := Parse([]byte(header+services), "/etc/secretkeeper", fakeOptions())
+	if loadError != nil {
+		test.Fatalf("parse: %v", loadError)
 	}
-	return cfg
+	return configuration
 }
 
-func parseErr(t *testing.T, doc string) string {
-	t.Helper()
-	_, err := Parse([]byte(doc), "/etc/secretkeeper", fakeOpts())
-	if err == nil {
-		t.Fatalf("expected an error for:\n%s", doc)
+func parseErrorText(test *testing.T, document string) string {
+	test.Helper()
+	_, loadError := Parse([]byte(document), "/etc/secretkeeper", fakeOptions())
+	if loadError == nil {
+		test.Fatalf("expected an error for:\n%s", document)
 	}
-	return err.Error()
+	return loadError.Error()
 }
 
-func TestExampleConfig(t *testing.T) {
-	data, err := os.ReadFile("../../config.example.yaml")
-	if err != nil {
-		t.Fatal(err)
+func TestExampleConfig(test *testing.T) {
+	data, readError := os.ReadFile("../../config.example.yaml")
+	if readError != nil {
+		test.Fatal(readError)
 	}
 	// The example has placeholders instead of hashes.
-	re := regexp.MustCompile(`"<sha256 of the agent token>"`)
-	n := 0
-	data = re.ReplaceAllFunc(data, func([]byte) []byte {
-		n++
-		return []byte(`"` + strings.Repeat(string(rune('a'+n)), 64) + `"`)
+	placeholderPattern := regexp.MustCompile(`"<sha256 of the agent token>"`)
+	placeholderCount := 0
+	data = placeholderPattern.ReplaceAllFunc(data, func([]byte) []byte {
+		placeholderCount++
+		return []byte(`"` + strings.Repeat(string(rune('a'+placeholderCount)), 64) + `"`)
 	})
-	cfg, err := Parse(data, ".", fakeOpts())
-	if err != nil {
-		t.Fatal(err)
+	configuration, loadError := Parse(data, ".", fakeOptions())
+	if loadError != nil {
+		test.Fatal(loadError)
 	}
-	if len(cfg.Rules) < 10 {
-		t.Fatalf("only %d rules", len(cfg.Rules))
+	if len(configuration.Rules) < 10 {
+		test.Fatalf("only %d rules", len(configuration.Rules))
 	}
-	for _, w := range cfg.Warnings {
-		t.Logf("warning: %s", w)
+	for _, warning := range configuration.Warnings {
+		test.Logf("warning: %s", warning)
 	}
 }
 
-func TestStrictYAML(t *testing.T) {
-	tests := []struct{ doc, want string }{
+func TestStrictYAML(test *testing.T) {
+	testCases := []struct{ document, want string }{
 		{header + "services: []\nunknown: 1\n", "field unknown not found"},
 		{header + "services:\n  - name: a\n    metods: [GET]\n", "field metods not found"},
 		{header + "x: &a 1\n", "anchors"},
@@ -93,69 +93,69 @@ func TestStrictYAML(t *testing.T) {
 		{"", "empty configuration"},
 		{header + "services:\n  - <<: {name: a}\n", "merge keys"},
 	}
-	for _, tt := range tests {
-		if got := parseErr(t, tt.doc); !strings.Contains(got, tt.want) {
-			t.Errorf("error %q does not contain %q", got, tt.want)
+	for _, testCase := range testCases {
+		if got := parseErrorText(test, testCase.document); !strings.Contains(got, testCase.want) {
+			test.Errorf("error %q does not contain %q", got, testCase.want)
 		}
 	}
 }
 
-func TestLoadChecks(t *testing.T) {
-	svc := func(s string) string { return header + "services:\n" + s }
-	tests := []struct{ doc, want string }{
+func TestLoadChecks(test *testing.T) {
+	withServices := func(services string) string { return header + "services:\n" + services }
+	testCases := []struct{ document, want string }{
 		{strings.Replace(header, "version: 1", "version: 2", 1) + "services: []", "version: must be 1"},
-		{svc(`  - name: a
+		{withServices(`  - name: a
     agents: [personal]
     target: https://a.example.com:443
 `), "service without grant"},
-		{svc(`  - name: a
+		{withServices(`  - name: a
     agents: [personal]
     target: https://a.example.com:443
     rules: []
 `), "rules is empty"},
-		{svc(`  - name: a
+		{withServices(`  - name: a
     agents: [personal]
     target: https://a.example.com:443
     methods: [GET]
     paths: [/]
     rules: [{name: r, methods: [GET], paths: [/x]}]
 `), "use one form"},
-		{svc(`  - name: a
+		{withServices(`  - name: a
     agents: [nobody]
     target: https://a.example.com:443
     methods: [GET]
     paths: [/]
 `), "unknown agent"},
-		{svc(`  - name: a
+		{withServices(`  - name: a
     target: https://a.example.com:443
     methods: [GET]
     paths: [/]
 `), "no agents"},
-		{svc(`  - name: a
+		{withServices(`  - name: a
     agents: [personal]
     methods: [GET]
     paths: [/]
 `), "no target"},
-		{svc(`  - name: a
+		{withServices(`  - name: a
     agents: [personal]
     target: https://a.example.com
     methods: [GET]
     paths: [/]
 `), "port is required"},
-		{svc(`  - name: a
+		{withServices(`  - name: a
     agents: [personal]
     target: https://a.example.com:443/path
     methods: [GET]
     paths: [/]
 `), "without path"},
-		{svc(`  - name: a
+		{withServices(`  - name: a
     agents: [personal]
     target: https://a.example.com:443
     inject: [{header: Authorization, value: "Bearer {secret}"}]
     methods: [GET]
     paths: [/]
 `), "{secret} needs secret"},
-		{svc(`  - name: a
+		{withServices(`  - name: a
     agents: [personal]
     target: https://a.example.com:443
     secret: /run/secrets/missing
@@ -163,7 +163,7 @@ func TestLoadChecks(t *testing.T) {
     methods: [GET]
     paths: [/]
 `), "file does not exist"},
-		{svc(`  - name: a
+		{withServices(`  - name: a
     agents: [personal]
     target: http://a.example.com:80
     secret: /run/secrets/a
@@ -171,7 +171,7 @@ func TestLoadChecks(t *testing.T) {
     methods: [GET]
     paths: [/]
 `), "secret over http/ws"},
-		{svc(`  - name: a
+		{withServices(`  - name: a
     agents: [personal]
     target: "https://**.example.com:443"
     secret: /run/secrets/a
@@ -179,27 +179,27 @@ func TestLoadChecks(t *testing.T) {
     methods: [GET]
     paths: [/]
 `), "broad_secret"},
-		{svc(`  - name: a
+		{withServices(`  - name: a
     agents: [personal]
     target: "https://*.com:443"
     methods: [GET]
     paths: [/]
 `), "public suffix"},
-		{svc(`  - name: a
+		{withServices(`  - name: a
     agents: [personal]
     target: https://a.example.com:443
     inject: [{header: Host, value: x}]
     methods: [GET]
     paths: [/]
 `), "cannot be injected"},
-		{svc(`  - name: a
+		{withServices(`  - name: a
     agents: [personal]
     target: https://a.example.com:443
     inject: [{header: Proxy-Authorization, value: x}]
     methods: [GET]
     paths: [/]
 `), "cannot be injected"},
-		{svc(`  - name: a
+		{withServices(`  - name: a
     agents: [personal]
     target: https://a.example.com:443
     secret: /run/secrets/a
@@ -207,54 +207,54 @@ func TestLoadChecks(t *testing.T) {
     methods: [GET]
     paths: [/]
 `), "Authorization injected twice"},
-		{svc(`  - name: a
+		{withServices(`  - name: a
     agents: [personal]
     target: https://a.example.com:443
     inject: [{header: X-A, query: a, value: x}]
     methods: [GET]
     paths: [/]
 `), "exactly one of"},
-		{svc(`  - name: a
+		{withServices(`  - name: a
     agents: [personal]
     target: https://a.example.com:443
     inject: [{header: X-A, value: "{secrets}"}]
     methods: [GET]
     paths: [/]
 `), "unknown placeholder"},
-		{svc(`  - name: a
+		{withServices(`  - name: a
     agents: [personal]
     target: https://a.example.com:443
     methods: [get]
     paths: [/]
 `), "upper-case"},
-		{svc(`  - name: a
+		{withServices(`  - name: a
     agents: [personal]
     target: https://a.example.com:443
     methods: [GET]
     paths: [/a/../b]
 `), "dot segment"},
-		{svc(`  - name: a
+		{withServices(`  - name: a
     agents: [personal]
     target: https://a.example.com:443
     methods: [GET]
     paths: [/a*/b]
 `), "whole segment"},
-		{svc(`  - name: a
+		{withServices(`  - name: a
     agents: [personal]
     target: https://a.example.com:443
     methods: [GET]
 `), "methods and paths must both"},
-		{svc(`  - name: a
+		{withServices(`  - name: a
     agents: [personal]
     target: https://a.example.com:443
     git: {repos: [org/*]}
 `), "git grants nothing"},
-		{svc(`  - name: a
+		{withServices(`  - name: a
     agents: [personal]
     target: https://a.example.com:443
     git: {repos: [org/*], push_refs: [heads/x]}
 `), "must start with refs/"},
-		{svc(`  - name: a
+		{withServices(`  - name: a
     agents: [personal]
     target: https://a.example.com:443
     methods: [GET]
@@ -265,14 +265,14 @@ func TestLoadChecks(t *testing.T) {
     methods: [GET]
     paths: [/]
 `), "duplicate service name"},
-		{svc(`  - name: a
+		{withServices(`  - name: a
     agents: [personal]
     target: https://a.example.com:443
     rules:
       - {name: r, methods: [GET], paths: [/]}
       - {name: r, methods: [POST], paths: [/]}
 `), "duplicate rule name"},
-		{svc(`  - name: a
+		{withServices(`  - name: a
     agents: [personal, work]
     target: https://a.example.com:443
     methods: [GET, POST]
@@ -283,26 +283,26 @@ func TestLoadChecks(t *testing.T) {
     methods: [POST]
     paths: [/api/]
 `), "overlap equally specific"},
-		{svc(`  - name: a
+		{withServices(`  - name: a
     agents: [personal]
     target: https://a.example.com:443
     rules:
       - {name: r1, git: {repos: [org/*], fetch: true}}
       - {name: r2, git: {repos: ["org/*.git"], fetch: true}}
 `), "git repos"},
-		{strings.Replace(header, hashB, hashA, 1) + "services: []", "same token"},
-		{strings.Replace(header, hashB, "xyz", 1) + "services: []", "64 hex digits"},
+		{strings.Replace(header, hashWork, hashPersonal, 1) + "services: []", "same token"},
+		{strings.Replace(header, hashWork, "xyz", 1) + "services: []", "64 hex digits"},
 	}
-	for _, tt := range tests {
-		if got := parseErr(t, tt.doc); !strings.Contains(got, tt.want) {
-			t.Errorf("error does not contain %q:\n%s", tt.want, got)
+	for _, testCase := range testCases {
+		if got := parseErrorText(test, testCase.document); !strings.Contains(got, testCase.want) {
+			test.Errorf("error does not contain %q:\n%s", testCase.want, got)
 		}
 	}
 }
 
-func TestErrorsNeverContainSecretValues(t *testing.T) {
-	opts := fakeOpts()
-	_, err := Parse([]byte(header+`services:
+func TestErrorsNeverContainSecretValues(test *testing.T) {
+	options := fakeOptions()
+	_, loadError := Parse([]byte(header+`services:
   - name: a
     agents: [personal]
     target: http://a.example.com:80
@@ -310,9 +310,9 @@ func TestErrorsNeverContainSecretValues(t *testing.T) {
     inject: [{header: Authorization, value: "Bearer {secret}"}]
     methods: [GET]
     paths: [/]
-`), "/", opts)
-	if err == nil || strings.Contains(err.Error(), "value-a-long") {
-		t.Fatalf("err = %v", err)
+`), "/", options)
+	if loadError == nil || strings.Contains(loadError.Error(), "value-a-long") {
+		test.Fatalf("loadError = %v", loadError)
 	}
 }
 
@@ -351,20 +351,20 @@ const sample = `services:
     paths: [/]
 `
 
-func req(agent, method, uri string) Request {
-	tg, err := target.Parse(uri)
-	if err != nil {
-		panic(err)
+func makeRequest(agent, method, proxyPath string) Request {
+	requestTarget, loadError := target.Parse(proxyPath)
+	if loadError != nil {
+		panic(loadError)
 	}
-	return Request{Agent: agent, Method: method, Target: tg}
+	return Request{Agent: agent, Method: method, Target: requestTarget}
 }
 
-func TestMatch(t *testing.T) {
-	cfg := mustParse(t, sample)
-	tests := []struct {
-		agent, method, uri string
-		rule               string
-		deny               string
+func TestMatch(test *testing.T) {
+	configuration := mustParse(test, sample)
+	testCases := []struct {
+		agent, method, proxyPath string
+		rule                     string
+		deny                     string
 	}{
 		{"personal", "GET", "/https/git.example.com/443/api/v1/repos", "gitea/api-read", ""},
 		{"personal", "POST", "/https/git.example.com/443/api/v1/repos", "", DenyNoRule},
@@ -393,20 +393,20 @@ func TestMatch(t *testing.T) {
 		{"work", "GET", "/https/a.example.com/443/x", "", DenyNoRule},
 		{"nobody", "GET", "/https/a.example.com/443/x", "", DenyNoRule},
 	}
-	for _, tt := range tests {
-		m, deny := cfg.Match(req(tt.agent, tt.method, tt.uri))
+	for _, testCase := range testCases {
+		match, deny := configuration.Match(makeRequest(testCase.agent, testCase.method, testCase.proxyPath))
 		got := ""
-		if m != nil {
-			got = m.Rule.ID
+		if match != nil {
+			got = match.Rule.ID
 		}
-		if got != tt.rule || deny != tt.deny {
-			t.Errorf("%s %s %s = %q %q, want %q %q", tt.agent, tt.method, tt.uri, got, deny, tt.rule, tt.deny)
+		if got != testCase.rule || deny != testCase.deny {
+			test.Errorf("%s %s %s = %q %q, want %q %q", testCase.agent, testCase.method, testCase.proxyPath, got, deny, testCase.rule, testCase.deny)
 		}
 	}
 }
 
-func TestPathSpecificity(t *testing.T) {
-	cfg := mustParse(t, `services:
+func TestPathSpecificity(test *testing.T) {
+	configuration := mustParse(test, `services:
   - name: s
     agents: [personal]
     target: https://a.example.com:443
@@ -417,49 +417,49 @@ func TestPathSpecificity(t *testing.T) {
       - {name: lit, methods: [GET], paths: [/api/v1/x]}
       - {name: pre, methods: [GET], paths: [/api/v1/x/]}
 `)
-	tests := map[string]string{
+	testCases := map[string]string{
 		"/https/a.example.com/443/":           "s/root",
 		"/https/a.example.com/443/api/y":      "s/api",
 		"/https/a.example.com/443/api/v2/x":   "s/wild",
 		"/https/a.example.com/443/api/v1/x":   "s/lit",
 		"/https/a.example.com/443/api/v1/x/y": "s/pre",
 	}
-	for uri, want := range tests {
-		m, deny := cfg.Match(req("personal", "GET", uri))
-		if m == nil || m.Rule.ID != want {
-			t.Errorf("%s: %v %s, want %s", uri, m, deny, want)
+	for proxyPath, want := range testCases {
+		match, deny := configuration.Match(makeRequest("personal", "GET", proxyPath))
+		if match == nil || match.Rule.ID != want {
+			test.Errorf("%s: %v %s, want %s", proxyPath, match, deny, want)
 		}
 	}
 }
 
-func TestInheritanceAndSecrets(t *testing.T) {
-	cfg := mustParse(t, sample)
-	r := cfg.Rules[0]
-	if r.ID != "gitea/api-read" || len(r.Inject) != 1 || len(r.Secrets) != 1 || r.Secrets[0].Name() != "gitea" {
-		t.Fatalf("inherit: %+v", r)
+func TestInheritanceAndSecrets(test *testing.T) {
+	configuration := mustParse(test, sample)
+	firstRule := configuration.Rules[0]
+	if firstRule.ID != "gitea/api-read" || len(firstRule.Inject) != 1 || len(firstRule.Secrets) != 1 || firstRule.Secrets[0].Name() != "gitea" {
+		test.Fatalf("inherit: %+v", firstRule)
 	}
-	wild := cfg.Rules[3]
+	wild := configuration.Rules[3]
 	if wild.ID != "wild" || len(wild.Inject) != 0 || wild.UsesSecret() {
-		t.Fatalf("inject: [] not respected: %+v", wild)
+		test.Fatalf("inject: [] not respected: %+v", wild)
 	}
-	w := cfg.Rules[4]
-	if w.Secrets[0].Name() != "work-gitea.api" {
-		t.Fatalf("secrets map name: %s", w.Secrets[0].Name())
+	workRule := configuration.Rules[4]
+	if workRule.Secrets[0].Name() != "work-gitea.api" {
+		test.Fatalf("secrets map name: %s", workRule.Secrets[0].Name())
 	}
-	if !cfg.Rules[2].Git.AllowsRef("refs/heads/agent/x") || cfg.Rules[2].Git.AllowsRef("refs/heads/main") {
-		t.Fatal("AllowsRef")
+	if !configuration.Rules[2].Git.AllowsRef("refs/heads/agent/x") || configuration.Rules[2].Git.AllowsRef("refs/heads/main") {
+		test.Fatal("AllowsRef")
 	}
-	if len(cfg.Secrets) != 2 {
-		t.Fatalf("secrets: %d", len(cfg.Secrets))
+	if len(configuration.Secrets) != 2 {
+		test.Fatalf("secrets: %d", len(configuration.Secrets))
 	}
 }
 
-func TestEgress(t *testing.T) {
-	cfg := mustParse(t, `egress:
+func TestEgress(test *testing.T) {
+	configuration := mustParse(test, `egress:
   default: deny
   allow: ["**.wikipedia.org", "pkg.go.dev", "example.org:8443"]
 `+sample)
-	tests := []struct {
+	testCases := []struct {
 		host string
 		port int
 		want bool
@@ -471,29 +471,29 @@ func TestEgress(t *testing.T) {
 		{"example.org", 8443, true},
 		{"example.org", 443, false},
 	}
-	for _, tt := range tests {
-		if got := cfg.EgressAllowed(tt.host, tt.port); got != tt.want {
-			t.Errorf("%s:%d = %v", tt.host, tt.port, got)
+	for _, testCase := range testCases {
+		if got := configuration.EgressAllowed(testCase.host, testCase.port); got != testCase.want {
+			test.Errorf("%s:%d = %v", testCase.host, testCase.port, got)
 		}
 	}
-	if !cfg.ServiceHost("git.example.com") || !cfg.ServiceHost("x.y.example.com") || cfg.ServiceHost("pkg.go.dev") {
-		t.Fatal("ServiceHost")
+	if !configuration.ServiceHost("git.example.com") || !configuration.ServiceHost("x.y.example.com") || configuration.ServiceHost("pkg.go.dev") {
+		test.Fatal("ServiceHost")
 	}
-	allow := mustParse(t, "egress: {default: allow, deny: [\"*.bad.example\"]}\n"+sample)
+	allow := mustParse(test, "egress: {default: allow, deny: [\"*.bad.example\"]}\n"+sample)
 	if allow.EgressAllowed("x.bad.example", 443) || !allow.EgressAllowed("good.example", 443) {
-		t.Fatal("default allow")
+		test.Fatal("default allow")
 	}
 }
 
-func TestAgentSources(t *testing.T) {
-	cfg := mustParse(t, sample)
-	w := cfg.Agent("work")
-	for addr, want := range map[string]bool{"10.0.0.11": true, "10.0.0.12": false, "10.1.2.3": true, "::ffff:10.0.0.11": true} {
-		if got := w.AllowsSource(mustAddr(addr)); got != want {
-			t.Errorf("%s = %v", addr, got)
+func TestAgentSources(test *testing.T) {
+	configuration := mustParse(test, sample)
+	workAgent := configuration.Agent("work")
+	for address, want := range map[string]bool{"10.0.0.11": true, "10.0.0.12": false, "10.1.2.3": true, "::ffff:10.0.0.11": true} {
+		if got := workAgent.AllowsSource(mustAddress(address)); got != want {
+			test.Errorf("%s = %v", address, got)
 		}
 	}
-	if !cfg.Agent("personal").AllowsSource(mustAddr("192.0.2.1")) {
-		t.Error("no sources means any")
+	if !configuration.Agent("personal").AllowsSource(mustAddress("192.0.2.1")) {
+		test.Error("no sources means any")
 	}
 }

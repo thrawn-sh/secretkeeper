@@ -15,15 +15,15 @@ import (
 // Config is a validated, compiled configuration. It is immutable once
 // loaded; a reload builds a new one.
 type Config struct {
-	Listen   Listen
-	Log      Log
-	Agents   []*Agent // sorted by name
-	Egress   Egress
-	Rules    []*Rule           // in file order
-	Secrets  []*secret.Value   // all loaded secrets, sorted by name
-	Files    []string          // config and secret files, for change detection
-	Warnings []string          // non-fatal findings, logged at load
-	agents   map[string]*Agent // lookup only, never iterated
+	Listen       Listen
+	Log          Log
+	Agents       []*Agent // sorted by name
+	Egress       Egress
+	Rules        []*Rule           // in file order
+	Secrets      []*secret.Value   // all loaded secrets, sorted by name
+	Files        []string          // config and secret files, for change detection
+	Warnings     []string          // non-fatal findings, logged at load
+	agentsByName map[string]*Agent // lookup only, never iterated
 }
 
 // Listen holds the listen addresses; an empty Health disables it.
@@ -46,16 +46,18 @@ type Agent struct {
 }
 
 // Agent returns the agent with the given name.
-func (c *Config) Agent(name string) *Agent { return c.agents[name] }
+func (configuration *Config) Agent(name string) *Agent {
+	return configuration.agentsByName[name]
+}
 
-// AllowsSource reports whether the agent may connect from addr.
-func (a *Agent) AllowsSource(addr netip.Addr) bool {
-	if len(a.Sources) == 0 {
+// AllowsSource reports whether the agent may connect from address.
+func (agent *Agent) AllowsSource(address netip.Addr) bool {
+	if len(agent.Sources) == 0 {
 		return true
 	}
-	addr = addr.Unmap()
-	for _, p := range a.Sources {
-		if p.Contains(addr) {
+	address = address.Unmap()
+	for _, source := range agent.Sources {
+		if source.Contains(address) {
 			return true
 		}
 	}
@@ -75,7 +77,9 @@ type HostPort struct {
 	Port int
 }
 
-func (h HostPort) String() string { return h.Host.String() + ":" + strconv.Itoa(h.Port) }
+func (hostPort HostPort) String() string {
+	return hostPort.Host.String() + ":" + strconv.Itoa(hostPort.Port)
+}
 
 // Rule is one compiled rule (a service in simple form is one rule).
 type Rule struct {
@@ -96,10 +100,10 @@ type Rule struct {
 }
 
 // AllowsAgent reports whether the agent may use the rule.
-func (r *Rule) AllowsAgent(name string) bool { return r.agentSet[name] }
+func (rule *Rule) AllowsAgent(name string) bool { return rule.agentSet[name] }
 
 // UsesSecret reports whether the rule injects at least one secret.
-func (r *Rule) UsesSecret() bool { return len(r.Secrets) > 0 }
+func (rule *Rule) UsesSecret() bool { return len(rule.Secrets) > 0 }
 
 // Target is a rule target: scheme, host pattern, port.
 type Target struct {
@@ -108,27 +112,27 @@ type Target struct {
 	Port   int
 }
 
-func (t Target) String() string {
-	return t.Scheme + "://" + t.Host.String() + ":" + strconv.Itoa(t.Port)
+func (ruleTarget Target) String() string {
+	return ruleTarget.Scheme + "://" + ruleTarget.Host.String() + ":" + strconv.Itoa(ruleTarget.Port)
 }
 
 // schemeClass groups schemes that share a target: https covers wss.
-func schemeClass(s string) string {
-	if s == "https" || s == "wss" {
+func schemeClass(scheme string) string {
+	if scheme == "https" || scheme == "wss" {
 		return "tls"
 	}
 	return "plain"
 }
 
 // allowsScheme reports whether a request scheme fits the target scheme.
-func (t Target) allowsScheme(req string) bool {
-	switch t.Scheme {
+func (ruleTarget Target) allowsScheme(requestScheme string) bool {
+	switch ruleTarget.Scheme {
 	case "https":
-		return req == "https" || req == "wss"
+		return requestScheme == "https" || requestScheme == "wss"
 	case "http":
-		return req == "http" || req == "ws"
+		return requestScheme == "http" || requestScheme == "ws"
 	default:
-		return req == t.Scheme
+		return requestScheme == ruleTarget.Scheme
 	}
 }
 
@@ -163,14 +167,14 @@ type TemplatePart struct {
 }
 
 // Secrets returns the secrets used by the template.
-func (t Template) Secrets() []*secret.Value {
-	var out []*secret.Value
-	for _, p := range t.Parts {
-		if p.Secret != nil {
-			out = append(out, p.Secret)
+func (template Template) Secrets() []*secret.Value {
+	var secrets []*secret.Value
+	for _, part := range template.Parts {
+		if part.Secret != nil {
+			secrets = append(secrets, part.Secret)
 		}
 	}
-	return out
+	return secrets
 }
 
 // Grant allows methods on a path pattern.
@@ -181,7 +185,9 @@ type Grant struct {
 }
 
 // AllowsMethod reports whether the method is granted.
-func (g Grant) AllowsMethod(m string) bool { return g.AnyMethod || slices.Contains(g.Methods, m) }
+func (grant Grant) AllowsMethod(method string) bool {
+	return grant.AnyMethod || slices.Contains(grant.Methods, method)
+}
 
 // PathPattern is a parsed path pattern.
 type PathPattern struct {
@@ -191,20 +197,20 @@ type PathPattern struct {
 }
 
 // Match matches decoded request segments.
-func (p PathPattern) Match(segs []string) bool {
-	if p.Prefix {
-		if len(segs) <= len(p.Segments) {
+func (pattern PathPattern) Match(requestSegments []string) bool {
+	if pattern.Prefix {
+		if len(requestSegments) <= len(pattern.Segments) {
 			return false
 		}
-	} else if len(segs) != len(p.Segments) {
+	} else if len(requestSegments) != len(pattern.Segments) {
 		return false
 	}
-	for i, ps := range p.Segments {
-		if ps == "*" {
-			if segs[i] == "" {
+	for index, patternSegment := range pattern.Segments {
+		if patternSegment == "*" {
+			if requestSegments[index] == "" {
 				return false
 			}
-		} else if segs[i] != ps {
+		} else if requestSegments[index] != patternSegment {
 			return false
 		}
 	}
@@ -215,18 +221,20 @@ func (p PathPattern) Match(segs []string) bool {
 type Specificity [5]int
 
 // Compare returns -1, 0 or 1.
-func (s Specificity) Compare(o Specificity) int { return slices.Compare(s[:], o[:]) }
+func (specificity Specificity) Compare(other Specificity) int {
+	return slices.Compare(specificity[:], other[:])
+}
 
-func (p PathPattern) spec() (segs, literals, exact int) {
-	for _, s := range p.Segments {
-		if s != "*" {
+func (pattern PathPattern) specificity() (segmentCount, literals, exact int) {
+	for _, segment := range pattern.Segments {
+		if segment != "*" {
 			literals++
 		}
 	}
-	if !p.Prefix {
+	if !pattern.Prefix {
 		exact = 1
 	}
-	return len(p.Segments), literals, exact
+	return len(pattern.Segments), literals, exact
 }
 
 // Git holds smart-HTTP permissions.
@@ -243,37 +251,37 @@ type RepoPattern struct {
 }
 
 // Match matches repository segments (".git" already removed).
-func (r RepoPattern) Match(segs []string) bool {
-	if len(segs) != len(r.Segments) {
+func (pattern RepoPattern) Match(repositorySegments []string) bool {
+	if len(repositorySegments) != len(pattern.Segments) {
 		return false
 	}
-	for i, ps := range r.Segments {
-		if ps == "*" {
-			if segs[i] == "" {
+	for index, patternSegment := range pattern.Segments {
+		if patternSegment == "*" {
+			if repositorySegments[index] == "" {
 				return false
 			}
-		} else if segs[i] != ps {
+		} else if repositorySegments[index] != patternSegment {
 			return false
 		}
 	}
 	return true
 }
 
-func (r RepoPattern) spec() (segs, literals int) {
-	for _, s := range r.Segments {
-		if s != "*" {
+func (pattern RepoPattern) specificity() (segmentCount, literals int) {
+	for _, segment := range pattern.Segments {
+		if segment != "*" {
 			literals++
 		}
 	}
-	return len(r.Segments), literals
+	return len(pattern.Segments), literals
 }
 
 // ServiceHost reports whether any rule targets the host (any port, any
 // agent). Such hosts are never reachable through egress.
-func (c *Config) ServiceHost(host string) bool {
-	for _, r := range c.Rules {
-		for _, t := range r.Targets {
-			if t.Host.Match(host) {
+func (configuration *Config) ServiceHost(host string) bool {
+	for _, rule := range configuration.Rules {
+		for _, ruleTarget := range rule.Targets {
+			if ruleTarget.Host.Match(host) {
 				return true
 			}
 		}
@@ -283,17 +291,17 @@ func (c *Config) ServiceHost(host string) bool {
 
 // EgressAllowed applies the egress lists (not the service-host or SSRF
 // checks).
-func (c *Config) EgressAllowed(host string, port int) bool {
-	match := func(list []HostPort) bool {
-		for _, hp := range list {
-			if hp.Port == port && hp.Host.Match(host) {
+func (configuration *Config) EgressAllowed(host string, port int) bool {
+	matchesAny := func(list []HostPort) bool {
+		for _, hostPort := range list {
+			if hostPort.Port == port && hostPort.Host.Match(host) {
 				return true
 			}
 		}
 		return false
 	}
-	if c.Egress.DefaultAllow {
-		return !match(c.Egress.Deny)
+	if configuration.Egress.DefaultAllow {
+		return !matchesAny(configuration.Egress.Deny)
 	}
-	return match(c.Egress.Allow)
+	return matchesAny(configuration.Egress.Allow)
 }
