@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"code.shadowhunt.de/open-source/secretkeeper/internal/auth"
@@ -332,7 +333,7 @@ func (server *Server) forward(responseWriter http.ResponseWriter, request *http.
 		server.metrics.Increment("secretkeeper_requests_total", "agent", details.agent, "rule", details.rule, "status", strconv.Itoa(status))
 		_ = server.logger.Log(logging.Access, slog.LevelInfo, "access.forwarded", "request forwarded", append(details.attributes(),
 			slog.Int("status", status),
-			slog.Int64("bytes_in", details.requestBody.count),
+			slog.Int64("bytes_in", details.requestBody.count.Load()),
 			slog.Int64("bytes_out", details.responseRecorder.bytes),
 			slog.Int64("duration_ms", time.Since(details.start).Milliseconds()),
 			slog.Int64("upstream_ms", details.upstreamMilliseconds),
@@ -419,14 +420,17 @@ func (responseRecorder *recorder) Unwrap() http.ResponseWriter {
 	return responseRecorder.ResponseWriter
 }
 
+// countingReader counts the request body bytes. The transport reads the
+// body in its own goroutine and may still be reading when the upstream
+// answered early, while the handler reads the count for the access line.
 type countingReader struct {
 	source io.ReadCloser
-	count  int64
+	count  atomic.Int64
 }
 
 func (reader *countingReader) Read(buffer []byte) (int, error) {
 	read, readError := reader.source.Read(buffer)
-	reader.count += int64(read)
+	reader.count.Add(int64(read))
 	return read, readError
 }
 
