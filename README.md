@@ -34,6 +34,7 @@ agents:
   dev:
     token_sha256: "3f…"
     sources: [10.89.1.10]             # optional: the agent container's address
+    max_concurrent_requests: 32       # optional, default 64
 services:
   - name: anthropic
     agents: [dev]
@@ -57,6 +58,8 @@ http://<proxy>/<scheme>/<host>/<port>/<path>?<query>
 The agent token is accepted in `Proxy-Authorization` (`Bearer`, or `Basic` with the token as user or password), `x-api-key` or `Authorization`, in this order. The header that carried it is removed, and every header value containing something shaped like a `skp_` token is dropped before forwarding. Tokens the agent writes into the query or body are not touched.
 
 Method and path override headers (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`, `X-Original-URL`, `X-Rewrite-URL`) are removed, because some upstream frameworks would apply them after the rule check. `Upgrade` is only allowed as `websocket` on `ws`/`wss` targets.
+
+Each agent may have at most `max_concurrent_requests` requests open at the same time (default 64, set per agent); open streams, WebSockets and `CONNECT` tunnels count until they close. Beyond that the proxy answers `429`. A reload changes the limit for requests that are already open.
 
 ## Configuration
 Global: `version`, `listen`, `log`, `agents`, `egress`. Everything about a service is in one block:
@@ -154,6 +157,7 @@ One JSON line per event on stdout (`LOG_FORMAT=text` for development). Every lin
 | `access.denied` | access | request denied (details in the `security` line with the same `request_id`) |
 | `access.tunneled` | access | `CONNECT` tunnel closed |
 | `security.auth_missing` / `auth_invalid` / `source_mismatch` | security | no token, unknown token, token from a wrong source address |
+| `security.limit_exceeded` | security | the agent has `max_concurrent_requests` requests open (`limit` is logged) |
 | `security.no_rule` | security | no rule allows the request (`reason: no_rule` or `rule_conflict`) |
 | `security.bad_target` | security | target not in proxy form or not normalized (`reason`: `userinfo`, `encoded_host`, `dot_segment`, `bad_port`, …) |
 | `security.ssrf_blocked` | security | target resolves to a private address without allowance |

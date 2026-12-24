@@ -57,6 +57,9 @@ type Server struct {
 	options      Options
 	ownAddresses []netip.Addr
 	current      atomic.Pointer[configurationState]
+	// limiter counts open requests per agent; it outlives reloads, so a
+	// new limit applies to the requests already open.
+	limiter concurrencyLimiter
 }
 
 type configurationState struct {
@@ -181,6 +184,13 @@ func (server *Server) ServeHTTP(responseWriter http.ResponseWriter, request *htt
 		server.deny(responseWriter, details, http.StatusProxyAuthRequired, "security.source_mismatch", "source_mismatch", "token used from a source address that is not allowed")
 		return
 	}
+
+	if !server.limiter.acquire(identity.Agent.Name, identity.Agent.MaxConcurrentRequests) {
+		server.deny(responseWriter, details, http.StatusTooManyRequests, "security.limit_exceeded", "concurrency_limit", "too many open requests for this agent",
+			slog.Int("limit", identity.Agent.MaxConcurrentRequests))
+		return
+	}
+	defer server.limiter.release(identity.Agent.Name)
 
 	if request.Method == http.MethodConnect {
 		server.serveConnect(responseWriter, request, state, details)

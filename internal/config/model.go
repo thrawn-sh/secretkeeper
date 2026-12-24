@@ -43,7 +43,16 @@ type Agent struct {
 	Name      string
 	TokenHash [32]byte
 	Sources   []netip.Prefix // empty: any source
+	// MaxConcurrentRequests limits the requests, streams and tunnels the
+	// agent may have open at the same time.
+	MaxConcurrentRequests int
 }
+
+// DefaultMaxConcurrentRequests applies when an agent sets no limit.
+const DefaultMaxConcurrentRequests = 64
+
+// maximumConcurrentRequests is the highest limit accepted.
+const maximumConcurrentRequests = 10000
 
 // Agent returns the agent with the given name.
 func (configuration *Config) Agent(name string) *Agent {

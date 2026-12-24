@@ -36,8 +36,9 @@ type rawLog struct {
 }
 
 type rawAgent struct {
-	TokenSHA256 string   `yaml:"token_sha256"`
-	Sources     []string `yaml:"sources"`
+	TokenSHA256           string   `yaml:"token_sha256"`
+	Sources               []string `yaml:"sources"`
+	MaxConcurrentRequests *int     `yaml:"max_concurrent_requests"`
 }
 
 type rawEgress struct {

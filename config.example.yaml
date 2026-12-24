@@ -22,9 +22,11 @@ agents:
   personal:
     token_sha256: "<sha256 of the agent token>"
     sources: [10.89.1.10]         # fixed IP of the agent container
+    max_concurrent_requests: 64   # open requests, streams and tunnels (default 64)
   work:
     token_sha256: "<sha256 of the agent token>"
     sources: [10.89.1.11]
+    max_concurrent_requests: 16
 
 # Pass-through WITHOUT secrets (CONNECT, e.g. WebFetch, curl). TLS stays end-to-end.
 # Always denied: private addresses and hosts that have a service rule below.

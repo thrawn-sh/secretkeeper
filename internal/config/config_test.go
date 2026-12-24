@@ -100,6 +100,27 @@ func TestStrictYAML(test *testing.T) {
 	}
 }
 
+func TestMaxConcurrentRequests(test *testing.T) {
+	services := "services:\n  - {name: a, agents: [personal], target: \"https://a.example.com:443\", methods: [GET], paths: [/]}\n"
+	document := strings.Replace(header, "work: {token_sha256: \""+hashWork+"\"", "work: {max_concurrent_requests: 3, token_sha256: \""+hashWork+"\"", 1) + services
+	configuration, loadError := Parse([]byte(document), "/etc/secretkeeper", fakeOptions())
+	if loadError != nil {
+		test.Fatal(loadError)
+	}
+	if limit := configuration.Agent("personal").MaxConcurrentRequests; limit != DefaultMaxConcurrentRequests {
+		test.Errorf("default limit %d", limit)
+	}
+	if limit := configuration.Agent("work").MaxConcurrentRequests; limit != 3 {
+		test.Errorf("limit %d", limit)
+	}
+	for _, invalid := range []string{"0", "-1", "10001"} {
+		broken := strings.Replace(document, "max_concurrent_requests: 3", "max_concurrent_requests: "+invalid, 1)
+		if text := parseErrorText(test, broken); !strings.Contains(text, "max_concurrent_requests must be between") {
+			test.Errorf("%s: %s", invalid, text)
+		}
+	}
+}
+
 func TestLoadChecks(test *testing.T) {
 	withServices := func(services string) string { return header + "services:\n" + services }
 	testCases := []struct{ document, want string }{

@@ -214,7 +214,13 @@ func (loader *loader) loadAgents(rawAgents map[string]rawAgent) {
 			loader.addProblem(where, "invalid agent name")
 			continue
 		}
-		agent := &Agent{Name: agentName}
+		agent := &Agent{Name: agentName, MaxConcurrentRequests: DefaultMaxConcurrentRequests}
+		if rawAgent.MaxConcurrentRequests != nil {
+			agent.MaxConcurrentRequests = *rawAgent.MaxConcurrentRequests
+			if agent.MaxConcurrentRequests < 1 || agent.MaxConcurrentRequests > maximumConcurrentRequests {
+				loader.addProblem(where, "max_concurrent_requests must be between 1 and %d", maximumConcurrentRequests)
+			}
+		}
 		hash, decodeError := hex.DecodeString(rawAgent.TokenSHA256)
 		if decodeError != nil || len(hash) != 32 {
 			loader.addProblem(where, "token_sha256 must be 64 hex digits (secretkeeper token prints it)")
