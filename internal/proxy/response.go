@@ -54,7 +54,7 @@ func (server *Server) modifyResponse(response *http.Response, state *configurati
 	if response.StatusCode != http.StatusSwitchingProtocols {
 		response.Body = server.newIdleBody(response.Body, details)
 	}
-	runtime.credentials.dropSetCookie(response.Header)
+	server.reportDroppedCookies(details, runtime.credentials.dropSetCookie(response.Header))
 	for _, headerName := range []string{"Location", "Content-Location"} {
 		if value := response.Header.Get(headerName); value != "" {
 			response.Header.Set(headerName, server.rewriteURL(value, state, runtime, rule, details))
@@ -80,7 +80,7 @@ func (server *Server) modifyResponse(response *http.Response, state *configurati
 	// response.Trailer at the end of the body, so they are masked there,
 	// for every content type.
 	response.Body = &trailerRedactingBody{source: response.Body, finish: func() {
-		runtime.credentials.dropSetCookie(response.Trailer)
+		server.reportDroppedCookies(details, runtime.credentials.dropSetCookie(response.Trailer))
 		server.redactHeaders(response.Trailer, runtime.redaction, details)
 	}}
 

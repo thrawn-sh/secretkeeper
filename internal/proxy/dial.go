@@ -3,15 +3,18 @@
 package proxy
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"net"
 	"net/http"
 	"net/netip"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"code.shadowhunt.de/open-source/secretkeeper/internal/config"
+	"code.shadowhunt.de/open-source/secretkeeper/internal/metrics"
 )
 
 // SSRFError is returned when a resolved address is not allowed.
@@ -115,15 +118,43 @@ func newDialer(allowed []netip.Prefix, localAddresses []netip.Addr) *net.Dialer 
 	return &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second, Control: control(allowed, localAddresses)}
 }
 
+// countedConnection is a connection to an upstream; the metrics count it
+// while it is open.
+type countedConnection struct {
+	net.Conn
+	registry *metrics.Registry
+	closed   atomic.Bool
+}
+
+func (connection *countedConnection) Close() error {
+	if connection.closed.CompareAndSwap(false, true) {
+		connection.registry.UpstreamConnections.Add(-1)
+	}
+	return connection.Conn.Close()
+}
+
+// countingDial returns dial with every connection it opens counted.
+func countingDial(dial func(context.Context, string, string) (net.Conn, error), registry *metrics.Registry) func(context.Context, string, string) (net.Conn, error) {
+	return func(dialContext context.Context, network, address string) (net.Conn, error) {
+		connection, dialError := dial(dialContext, network, address)
+		if dialError != nil {
+			return nil, dialError
+		}
+		registry.Increment("secretkeeper_upstream_connections_opened_total")
+		registry.UpstreamConnections.Add(1)
+		return &countedConnection{Conn: connection, registry: registry}, nil
+	}
+}
+
 // newTransport returns the pooled transport of one rule. Pools are never
 // shared between rules, so TLS settings and address allowances never mix.
-func newTransport(rule *config.Rule, localAddresses []netip.Addr, roots *x509.CertPool) *http.Transport {
+func newTransport(rule *config.Rule, localAddresses []netip.Addr, roots *x509.CertPool, registry *metrics.Registry) *http.Transport {
 	if rule.RootCAs != nil {
 		roots = rule.RootCAs
 	}
 	return &http.Transport{
 		Proxy:             nil, // never an environment proxy
-		DialContext:       newDialer(rule.PrivateCIDRs, localAddresses).DialContext,
+		DialContext:       countingDial(newDialer(rule.PrivateCIDRs, localAddresses).DialContext, registry),
 		ForceAttemptHTTP2: true,
 		// The session cache spares a full handshake after the pool timed out.
 		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots, ClientSessionCache: tls.NewLRUClientSessionCache(64)},

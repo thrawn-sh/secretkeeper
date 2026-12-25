@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
@@ -132,7 +133,7 @@ func New(logger *logging.Logger, registry *metrics.Registry, configuration *conf
 	redaction := redactSet(configuration)
 	for _, rule := range configuration.Rules {
 		state.rules[rule] = &ruleRuntime{
-			transport:     newTransport(rule, server.ownAddresses, options.RootCAs),
+			transport:     newTransport(rule, server.ownAddresses, options.RootCAs, registry),
 			redaction:     redaction,
 			injectedQuery: injectedQuery(rule),
 			credentials:   newCredentialPolicy(rule),
@@ -158,6 +159,9 @@ type requestDetails struct {
 	denied               bool
 	// retryAfterSeconds is the Retry-After of a 429; at least 1.
 	retryAfterSeconds int
+	// ruleTrace says rule by rule why the request is denied; only set
+	// while the security class logs at debug level.
+	ruleTrace []slog.Attr
 	// cancelUpstream ends the upstream request (idle timeout).
 	cancelUpstream context.CancelCauseFunc
 }
@@ -315,7 +319,8 @@ func (server *Server) ServeHTTP(responseWriter http.ResponseWriter, request *htt
 	}
 	details.requestTarget = requestTarget
 
-	match, denyReason := state.configuration.Match(config.Request{Agent: details.agent, Method: request.Method, Target: requestTarget})
+	ruleRequest := config.Request{Agent: details.agent, Method: request.Method, Target: requestTarget}
+	match, denyReason := state.configuration.Match(ruleRequest)
 	if match == nil {
 		detail := "no rule allows this request"
 		switch denyReason {
@@ -323,6 +328,9 @@ func (server *Server) ServeHTTP(responseWriter http.ResponseWriter, request *htt
 			detail = "two rules match equally"
 		case config.DenyShadowed:
 			detail = "the host has rules of its own that do not allow this; wildcard rules do not apply to it"
+		}
+		if server.logger.Enabled(logging.Security, slog.LevelDebug) {
+			details.ruleTrace = ruleTrace(state.configuration.Explain(ruleRequest))
 		}
 		server.deny(responseWriter, details, http.StatusForbidden, "security.no_rule", denyReason, detail)
 		return
@@ -433,6 +441,9 @@ func (server *Server) logDenial(details *requestDetails, status int, event, reas
 		if logError != nil {
 			status, reason = http.StatusServiceUnavailable, "log_unavailable"
 		}
+		if len(details.ruleTrace) > 0 {
+			_ = server.logger.Log(logging.Security, slog.LevelDebug, "security.rule_trace", "why no rule allows the request", append(details.attributes(), details.ruleTrace...)...)
+		}
 		defer func() {
 			_ = server.logger.Log(logging.Access, slog.LevelInfo, "access.denied", "request denied", append(details.attributes(),
 				slog.Int("status", status), slog.String("reason", reason), slog.Int64("duration_ms", time.Since(details.start).Milliseconds()))...)
@@ -510,6 +521,7 @@ func (server *Server) forward(responseWriter http.ResponseWriter, request *http.
 			return
 		}
 		server.metrics.Increment("secretkeeper_requests_total", "agent", details.agent, "rule", details.rule, "status", strconv.Itoa(status))
+		server.metrics.RequestDuration.Observe(time.Since(details.start))
 		bytesIn, bytesOut := details.requestBody.count.Load(), details.responseRecorder.bytes
 		if hijacked := details.responseRecorder.hijacked; hijacked != nil { // WebSocket
 			bytesIn += hijacked.read.Load()
@@ -527,6 +539,12 @@ func (server *Server) forward(responseWriter http.ResponseWriter, request *http.
 		}
 	}()
 
+	// While the upstream class logs at debug level, how the request got
+	// its connection is noted for the line upstream.connection.
+	var connection *connectionTrace
+	if server.logger.Enabled(logging.Upstream, slog.LevelDebug) {
+		connection = &connectionTrace{}
+	}
 	reverseProxy := &httputil.ReverseProxy{
 		Rewrite: func(proxyRequest *httputil.ProxyRequest) {
 			outgoing := proxyRequest.Out
@@ -570,13 +588,17 @@ func (server *Server) forward(responseWriter http.ResponseWriter, request *http.
 		FlushInterval: -1,
 		ErrorLog:      log.New(io.Discard, "", 0), // its messages may contain URLs with secrets
 		ModifyResponse: func(response *http.Response) error {
-			details.upstreamMilliseconds = time.Since(upstreamStart).Milliseconds()
+			upstreamDuration := time.Since(upstreamStart)
+			details.upstreamMilliseconds = upstreamDuration.Milliseconds()
+			server.metrics.UpstreamDuration.Observe(upstreamDuration)
+			server.reportConnection(details, connection, response.Proto)
 			return server.modifyResponse(response, state, runtime, rule, details)
 		},
 		ErrorHandler: func(errorResponseWriter http.ResponseWriter, _ *http.Request, upstreamFailure error) {
 			if !upstreamStart.IsZero() {
 				details.upstreamMilliseconds = time.Since(upstreamStart).Milliseconds()
 			}
+			server.reportConnection(details, connection, "")
 			server.upstreamError(errorResponseWriter, details, upstreamFailure)
 		},
 	}
@@ -585,6 +607,9 @@ func (server *Server) forward(responseWriter http.ResponseWriter, request *http.
 	upstreamContext, cancelUpstream := context.WithCancelCause(request.Context())
 	defer cancelUpstream(nil)
 	details.cancelUpstream = cancelUpstream
+	if connection != nil {
+		upstreamContext = httptrace.WithClientTrace(upstreamContext, connection.hooks())
+	}
 	reverseProxy.ServeHTTP(responseWriter, request.WithContext(upstreamContext))
 }
 

@@ -157,12 +157,16 @@ func splitSubprotocols(values []string) (kept []string, removed bool) {
 }
 
 // dropSetCookie removes cookies the upstream sets, from a rule that injects
-// a secret: a session opened with the secret is a credential the proxy
-// does not know, so it could not be masked later, and whoever the agent
-// hands it to can use it outside the rule.
-func (policy credentialPolicy) dropSetCookie(header http.Header) {
-	if policy.active && !policy.setCookie {
-		header.Del("Set-Cookie")
-		header.Del("Set-Cookie2")
+// a secret, and returns how many there were: a session opened with the
+// secret is a credential the proxy does not know, so it could not be
+// masked later, and whoever the agent hands it to can use it outside the
+// rule.
+func (policy credentialPolicy) dropSetCookie(header http.Header) int {
+	if !policy.active || policy.setCookie {
+		return 0
 	}
+	dropped := len(header.Values("Set-Cookie")) + len(header.Values("Set-Cookie2"))
+	header.Del("Set-Cookie")
+	header.Del("Set-Cookie2")
+	return dropped
 }

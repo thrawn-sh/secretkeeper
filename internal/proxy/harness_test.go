@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -126,6 +127,8 @@ type harnessOptions struct {
 	// responseIdleTimeout is how long an upstream may be silent in a body.
 	responseIdleTimeout time.Duration
 	egressHosts         map[string]netip.Addr
+	// logLevels sets the level of single log classes (debug lines).
+	logLevels map[logging.Class]slog.Level
 }
 
 // newHarness starts a proxy with the given services/egress YAML. Agents
@@ -163,7 +166,7 @@ func newHarness(test *testing.T, yaml string, options harnessOptions) *harness {
 	if options.extraLogOutput != nil {
 		output = io.MultiWriter(output, options.extraLogOutput)
 	}
-	logger := logging.New(output, logging.Options{Secrets: redact.NewSet(configuration.Secrets)})
+	logger := logging.New(output, logging.Options{Secrets: redact.NewSet(configuration.Secrets), ClassLevels: options.logLevels})
 	testHarness.server = New(logger, metrics.New(), configuration, Options{
 		RootCAs: options.roots, EgressPrivateCIDRs: options.egressPrivateCIDRs, EgressHosts: options.egressHosts,
 		ClientHelloTimeout: options.clientHelloTimeout, TunnelIdleTimeout: options.tunnelIdleTimeout, ResponseIdleTimeout: options.responseIdleTimeout,

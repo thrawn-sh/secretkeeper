@@ -254,6 +254,10 @@ One JSON line per event on stdout (`LOG_FORMAT=text` for development). Every lin
 
 `LOG_LEVEL` (or `log.level`) sets the global level, `LOG_LEVEL_<CLASS>` one class. `access` and `security` are the audit trail and cannot be raised above their default. Repeated denials are summarized after 10 per minute as `security.deny_suppressed`. Denials count together when the agent, the target, the reason and the area of the path (its first two segments) are the same, so an agent that tries one path after another leaves lines for each area; before an agent is known, the source address takes its place. The summary names what it counts (`agent` or `source`, `host`, `port`, `path_area`, `suppressed`). Repeated `security.credential_dropped` lines are summarized per agent and rule. More than 1000 different keys in a minute are counted per agent and reason (`many_keys`).
 
+At level `debug` a class adds lines that explain what the proxy did. They name rules, reasons, counts and times and, like every other line, never a header value, a body or a query value:
+- `LOG_LEVEL_SECURITY=debug`: after a `security.no_rule` line, `security.rule_trace` (same `request_id`) lists every rule of the agent with the first check it fails: `"rules":["gitea/api-read: method","gitea/git: git_only","github: host"]`. The reasons are `host`, `port` and `scheme` (no target of the rule fits), `method` and `path`, `git_only` (the rule has git grants only), `not_git`, `git_operation` and `git_repository` (a git request and a rule without git, without this operation, without this repository), and for rules that would allow the request `host_shadowed`, `less_specific` and `rule_conflict`. Rules for the host of the request come first; at most 40 are named (`checked` rules in all, `omitted` not named). `security.cookie_dropped` counts the `Set-Cookie` headers that a rule with a secret kept back.
+- `LOG_LEVEL_UPSTREAM=debug`: `upstream.connection` for every forwarded request: `reused` and `idle_ms` for a connection from the pool, `dns_ms`, `connect_ms` and `tls_ms` for a new one, and the `protocol` of the answer.
+
 | Event | Class | Meaning |
 |---|---|---|
 | `access.forwarded` | access | request forwarded, status from upstream |
@@ -275,8 +279,10 @@ One JSON line per event on stdout (`LOG_FORMAT=text` for development). Every lin
 | `security.secret_redacted` | security | a secret value was masked in a response (`secret` name and `location`) |
 | `security.log_redacted` | security | the final pass removed a secret from a log line: a bug, please report |
 | `security.deny_suppressed` | security | repeated denials summarized |
+| `security.rule_trace` / `security.cookie_dropped` | security | debug level only, see above |
 | `security.log_recovered` | security | the log is writable again after a write error |
 | `upstream.tls_failed` / `timeout` / `failed` / `bad_response` / `canceled` | upstream | upstream problems, reduced to a `reason` code (`timeout` with `reason: idle`: the upstream was silent in the middle of a response for too long) |
+| `upstream.connection` | upstream | debug level only, see above |
 | `config.loaded` / `config.warning` | config | configuration active, non-fatal findings |
 | `lifecycle.started` / `stopping` / `stopped` | lifecycle | start and stop; on a stop signal no new connections are accepted, open requests get up to `listen.shutdown_seconds` (default 10), then streams, tunnels and WebSockets are closed and each still writes its access line |
 
@@ -304,7 +310,7 @@ sum by (event) (count_over_time({service="secretkeeper"} | json | class="securit
 ```
 
 ## Endpoints
-The health listener (`listen.health`, default `:9090`) serves `/healthz`, `/readyz` (not ready while the audit log cannot be written, the proxy then refuses every request) and `/metrics` (Prometheus text format: requests by agent, rule and status, denials by reason, redactions, dropped client credentials, open connections, streams and tunnels, refused connections). `/metrics` names agents, rules and secrets (never values), so it answers only loopback without a token. Anything else needs `Authorization: Bearer <token>` with the token whose hash is `listen.metrics_token_sha256` (create it with `secretkeeper token`; it must not be an agent token); without that setting, only loopback gets metrics. Refusals are 401 and logged as `security.metrics_denied`. `/healthz` and `/readyz` stay open for probes. The port takes 64 connections, 16 from one source address, and closes idle ones after 30 s. For Prometheus: `authorization: {credentials_file: /run/secrets/secretkeeper-metrics}`.
+The health listener (`listen.health`, default `:9090`) serves `/healthz`, `/readyz` (not ready while the audit log cannot be written, the proxy then refuses every request) and `/metrics` (Prometheus text format: requests by agent, rule and status, denials by reason, redactions, dropped client credentials, open connections, streams and tunnels, refused connections, the duration of forwarded requests and the time upstreams took for their response headers as histograms without labels, connections to upstreams: open ones and how many were opened, which against the number of requests shows whether connections are reused). `/metrics` names agents, rules and secrets (never values), so it answers only loopback without a token. Anything else needs `Authorization: Bearer <token>` with the token whose hash is `listen.metrics_token_sha256` (create it with `secretkeeper token`; it must not be an agent token); without that setting, only loopback gets metrics. Refusals are 401 and logged as `security.metrics_denied`. `/healthz` and `/readyz` stay open for probes. The port takes 64 connections, 16 from one source address, and closes idle ones after 30 s. For Prometheus: `authorization: {credentials_file: /run/secrets/secretkeeper-metrics}`.
 
 ## Container
 ```sh

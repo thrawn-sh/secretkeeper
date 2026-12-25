@@ -502,6 +502,138 @@ func TestMatch(test *testing.T) {
 	}
 }
 
+// Explain names, for every rule of the agent, the first check it fails.
+func TestExplain(test *testing.T) {
+	configuration := mustParse(test, sample)
+	testCases := []struct {
+		agent, method, proxyPath string
+		want                     string
+	}{
+		// a method that no grant has, a path that no grant fits (the wildcard
+		// rule has the host as well)
+		{"personal", "POST", "/https/git.example.com/443/api/v1/repos",
+			"gitea/api-read=method gitea/issues=path gitea/git=git_only wild=method"},
+		{"personal", "DELETE", "/https/git.example.com/443/api/v1/repos",
+			"gitea/api-read=method gitea/issues=method gitea/git=git_only wild=method"},
+		// port and scheme
+		{"personal", "GET", "/https/git.example.com/8443/api/v1/x",
+			"gitea/api-read=port gitea/issues=port gitea/git=port wild=port"},
+		{"personal", "GET", "/http/git.example.com/443/api/v1/x",
+			"gitea/api-read=scheme gitea/issues=scheme gitea/git=scheme wild=scheme"},
+		// the host has rules of its own: the wildcard rule would allow
+		{"personal", "GET", "/https/git.example.com/443/",
+			"gitea/api-read=path gitea/issues=method gitea/git=git_only wild=host_shadowed"},
+		// git: no repository fits, the operation is not granted, no git rule
+		{"personal", "POST", "/https/git.example.com/443/other/repo.git/git-upload-pack",
+			"gitea/api-read=not_git gitea/issues=not_git gitea/git=git_repository wild=not_git"},
+		{"work", "GET", "/https/git.example.com/443/org/repo.git/info/refs?service=git-upload-pack",
+			"work-gitea=not_git"},
+		// allowed requests: one rule allows; the wildcard rule would, but the
+		// host has rules of its own
+		{"personal", "GET", "/https/git.example.com/443/api/v1/repos",
+			"gitea/api-read=allows gitea/issues=method gitea/git=git_only wild=host_shadowed"},
+		{"personal", "GET", "/https/a.example.com/443/x",
+			"gitea/api-read=host gitea/issues=host gitea/git=host wild=allows"},
+		// a host that no rule has
+		{"personal", "GET", "/https/other.example.net/443/x",
+			"gitea/api-read=host gitea/issues=host gitea/git=host wild=host"},
+		// an agent without rules
+		{"nobody", "GET", "/https/a.example.com/443/x", ""},
+	}
+	for _, testCase := range testCases {
+		var got []string
+		for _, finding := range configuration.Explain(makeRequest(testCase.agent, testCase.method, testCase.proxyPath)) {
+			got = append(got, finding.Rule+"="+finding.Reason)
+		}
+		if strings.Join(got, " ") != testCase.want {
+			test.Errorf("%s %s %s:\n got %s\nwant %s", testCase.agent, testCase.method, testCase.proxyPath, strings.Join(got, " "), testCase.want)
+		}
+	}
+
+	// A git rule that grants fetching only.
+	fetchOnly := mustParse(test, `services:
+  - name: forge
+    agents: [personal]
+    target: https://git.example.com:443
+    inject: []
+    git: {repos: [org/*], fetch: true}
+`)
+	if findings := fetchOnly.Explain(makeRequest("personal", "POST", "/https/git.example.com/443/org/repo.git/git-receive-pack")); len(findings) != 1 || findings[0].Reason != FindingGitOperation {
+		test.Errorf("push to a fetch rule: %v", findings)
+	}
+
+	// Rules of one host: the better path decides, the others are named.
+	paths := mustParse(test, `services:
+  - name: s
+    agents: [personal]
+    target: https://a.example.com:443
+    rules:
+      - {name: root, methods: [GET], paths: [/]}
+      - {name: api, methods: [GET], paths: [/api/]}
+      - {name: lit, methods: [GET], paths: [/api/v1/x]}
+`)
+	var got []string
+	for _, finding := range paths.Explain(makeRequest("personal", "GET", "/https/a.example.com/443/api/v1/x")) {
+		got = append(got, finding.Rule+"="+finding.Reason)
+	}
+	if want := "s/root=less_specific s/api=less_specific s/lit=allows"; strings.Join(got, " ") != want {
+		test.Errorf("got %s, want %s", strings.Join(got, " "), want)
+	}
+
+	// Two rules that fit equally well. The loader refuses configurations
+	// that can tie, so the second rule is added behind its back.
+	twin := *paths.Rules[2]
+	twin.ID = "s/twin"
+	paths.Rules = append(paths.Rules, &twin)
+	request := makeRequest("personal", "GET", "/https/a.example.com/443/api/v1/x")
+	if match, deny := paths.Match(request); match != nil || deny != DenyConflict {
+		test.Fatalf("two equal rules: %v %q", match, deny)
+	}
+	got = nil
+	for _, finding := range paths.Explain(request) {
+		got = append(got, finding.Rule+"="+finding.Reason)
+	}
+	if want := "s/root=less_specific s/api=less_specific s/lit=rule_conflict s/twin=rule_conflict"; strings.Join(got, " ") != want {
+		test.Errorf("got %s, want %s", strings.Join(got, " "), want)
+	}
+}
+
+// Explain and Match never disagree: a request is allowed exactly when one
+// rule "allows", and the reason of a denial shows in the findings.
+func TestExplainFollowsMatch(test *testing.T) {
+	configuration := mustParse(test, sample)
+	for _, agent := range []string{"personal", "work", "nobody"} {
+		for _, method := range []string{"GET", "POST", "DELETE"} {
+			for _, proxyPath := range []string{
+				"/https/git.example.com/443/api/v1/repos", "/https/git.example.com/443/api/v1/repos/org/x/issues", "/https/git.example.com/443/api/v1",
+				"/https/git.example.com/443/", "/wss/git.example.com/443/api/v1/x", "/https/git.example.com/8443/api/v1/x", "/http/git.example.com/443/api/v1/x",
+				"/https/git.example.com/443/org/repo.git/info/refs?service=git-upload-pack", "/https/git.example.com/443/org/repo.git/git-receive-pack",
+				"/https/git.example.com/443/other/repo.git/git-upload-pack", "/https/a.example.com/443/x", "/https/a.b.example.com/443/x", "/https/example.com/443/x",
+			} {
+				request := makeRequest(agent, method, proxyPath)
+				match, deny := configuration.Match(request)
+				counts := map[string]int{}
+				allowing := ""
+				for _, finding := range configuration.Explain(request) {
+					counts[finding.Reason]++
+					if finding.Reason == FindingAllows {
+						allowing = finding.Rule
+					}
+				}
+				switch {
+				case match != nil && (counts[FindingAllows] != 1 || allowing != match.Rule.ID):
+					test.Errorf("%s %s %s: allowed by %s, findings %v", agent, method, proxyPath, match.Rule.ID, counts)
+				case match == nil && counts[FindingAllows] != 0:
+					test.Errorf("%s %s %s: denied (%s), but a rule allows: %v", agent, method, proxyPath, deny, counts)
+				case deny == DenyShadowed && counts[FindingShadowed] == 0, deny == DenyConflict && counts[FindingConflict] < 2,
+					deny == DenyNoRule && counts[FindingShadowed]+counts[FindingConflict]+counts[FindingLessSpecific] != 0:
+					test.Errorf("%s %s %s: denied (%s), findings %v", agent, method, proxyPath, deny, counts)
+				}
+			}
+		}
+	}
+}
+
 func TestPathSpecificity(test *testing.T) {
 	configuration := mustParse(test, `services:
   - name: s

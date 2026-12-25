@@ -219,3 +219,147 @@ func (configuration *Config) AgentReaches(agent, scheme, host string, port int) 
 	}
 	return false
 }
+
+// Finding says why one rule does not allow a request.
+type Finding struct {
+	Rule   string // ID of the rule
+	Reason string // one of the Finding reasons
+}
+
+// Reasons of a Finding: the first check the rule fails, in the order Match
+// applies them.
+const (
+	// The rule has no target with this host, this port or this scheme.
+	FindingHost   = "host"
+	FindingPort   = "port"
+	FindingScheme = "scheme"
+	// No path of the rule is granted for the method, or no granted path
+	// fits. A rule with git grants only allows no other request.
+	FindingMethod  = "method"
+	FindingPath    = "path"
+	FindingGitOnly = "git_only"
+	// The request is git smart HTTP: the rule has no git grant, does not
+	// grant the operation (fetch, push), or no repository fits.
+	FindingNotGit        = "not_git"
+	FindingGitOperation  = "git_operation"
+	FindingGitRepository = "git_repository"
+	// The rule would allow the request, but it does not count: a rule for
+	// a more specific host decides, another rule of the same host fits
+	// better, or another one fits equally well.
+	FindingShadowed     = DenyShadowed
+	FindingLessSpecific = "less_specific"
+	FindingConflict     = DenyConflict
+	// The rule allows the request (only for a request that Match allows).
+	FindingAllows = "allows"
+)
+
+// Explain returns for every rule of the request's agent why it does not
+// allow the request, in the order of the configuration. It is for
+// troubleshooting a denial and names rules and reasons only, nothing of the
+// request.
+func (configuration *Config) Explain(request Request) []Finding {
+	operation, repository := gitproto.Classify(request.Method, request.Target.Segments, request.Target.RawQuery)
+	type verdict struct {
+		rule   *Rule
+		reason string // of a rule that fails a check of its own
+		host   hostSpecificity
+		grant  pathSpecificity
+	}
+	var verdicts []verdict
+	var bestHost hostSpecificity
+	anyHost := false
+	for _, rule := range configuration.Rules {
+		if !rule.AllowsAgent(request.Agent) {
+			continue
+		}
+		entry := verdict{rule: rule}
+		host, targetMatches := rule.matchTarget(request.Target)
+		if !targetMatches {
+			entry.reason = rule.targetMismatch(request.Target)
+			verdicts = append(verdicts, entry)
+			continue
+		}
+		entry.host = host
+		if !anyHost || compareHostSpecificity(host, bestHost) > 0 {
+			bestHost, anyHost = host, true
+		}
+		_, grant, grantMatches := rule.matchGrant(request.Method, request.Target.Segments, operation, repository)
+		if !grantMatches {
+			entry.reason = rule.grantMismatch(request.Method, operation)
+		}
+		entry.grant = grant
+		verdicts = append(verdicts, entry)
+	}
+	// Among the rules that pass their own checks, Match takes the best
+	// host level and there the best grant.
+	var bestGrant pathSpecificity
+	anyGrant, equalGrants := false, 0
+	for _, entry := range verdicts {
+		if entry.reason != "" || entry.host != bestHost {
+			continue
+		}
+		switch comparison := comparePathSpecificity(entry.grant, bestGrant); {
+		case !anyGrant || comparison > 0:
+			bestGrant, anyGrant, equalGrants = entry.grant, true, 1
+		case comparison == 0:
+			equalGrants++
+		}
+	}
+	findings := make([]Finding, 0, len(verdicts))
+	for _, entry := range verdicts {
+		reason := entry.reason
+		switch {
+		case reason != "":
+		case entry.host != bestHost:
+			reason = FindingShadowed
+		case comparePathSpecificity(entry.grant, bestGrant) < 0:
+			reason = FindingLessSpecific
+		case equalGrants > 1:
+			reason = FindingConflict
+		default:
+			reason = FindingAllows
+		}
+		findings = append(findings, Finding{Rule: entry.rule.ID, Reason: reason})
+	}
+	return findings
+}
+
+// targetMismatch says what keeps the request from the targets of the
+// rule: the scheme where a target has the host and the port, else the
+// port where one has the host, else the host.
+func (rule *Rule) targetMismatch(requestTarget target.Target) string {
+	reason := FindingHost
+	for _, ruleTarget := range rule.Targets {
+		switch {
+		case !ruleTarget.Host.Match(requestTarget.Host):
+		case ruleTarget.Port == requestTarget.Port:
+			return FindingScheme
+		default:
+			reason = FindingPort
+		}
+	}
+	return reason
+}
+
+// grantMismatch says what keeps the request from the grants of the rule,
+// for a request that matchGrant refuses.
+func (rule *Rule) grantMismatch(method string, operation gitproto.Operation) string {
+	if operation != gitproto.None {
+		switch {
+		case rule.Git == nil:
+			return FindingNotGit
+		case !rule.Git.allows(operation):
+			return FindingGitOperation
+		}
+		return FindingGitRepository
+	}
+	if len(rule.Grants) == 0 {
+		return FindingGitOnly
+	}
+	for _, grant := range rule.Grants {
+		if grant.AllowsMethod(method) {
+			return FindingPath
+		}
+	}
+	return FindingMethod
+}
