@@ -35,6 +35,7 @@ agents:
     token_sha256: "3f…"
     sources: [10.89.1.10]             # the agent container's address; without it the token works from anywhere
     max_concurrent_requests: 32       # optional, default 64
+    max_requests_per_minute: 600      # optional, default 6000
 services:
   - name: anthropic
     agents: [dev]
@@ -60,6 +61,8 @@ The agent token is accepted in `Proxy-Authorization` (`Bearer`, or `Basic` with 
 Method and path override headers (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`, `X-Original-URL`, `X-Rewrite-URL`) are removed, because some upstream frameworks would apply them after the rule check. `Upgrade` is only allowed as `websocket`. The proxy URL may then say `wss` or `https`: clients that derive the WebSocket URL from an HTTP base URL keep `https`, and a rule for an `https` target covers `wss` anyway.
 
 Each agent may have at most `max_concurrent_requests` requests open at the same time (default 64, set per agent); open streams, WebSockets and `CONNECT` tunnels count until they close. Beyond that the proxy answers `429` with `Retry-After`.
+
+Each agent may send `max_requests_per_minute` requests (default 6000, set per agent): that many at once, and the allowance refills evenly at that rate. Every request with a valid token counts, a denied one too, and a tunnel once. Beyond it the answer is `429` as well, and `Retry-After` says after how many seconds the next request fits. The default is far above what a coding agent sends; set it to what yours needs. The rate bounds what a loop of allowed requests costs on a paid API and how fast it fills the audit log (see "Keep the audit trail").
 
 The proxy port holds at most `listen.max_connections` connections at the same time (default 1024). Inbound is HTTP/1.1, so every open request, stream, WebSocket, tunnel and idle keep-alive connection is one; further connections wait until one closes. One source address may hold `listen.max_connections_per_source` of them (default: a quarter). A connection beyond that is reset at once and logged as `security.connection_limit`, so a single container cannot take every slot without ever sending a token. Raise both for many agents, and the second one where agents share an address. Every forwarded request needs two file descriptors; `serve` warns when the limit of the process (`ulimit -n`) is too low for the setting.
 
@@ -257,7 +260,7 @@ One JSON line per event on stdout (`LOG_FORMAT=text` for development). Every lin
 | `access.tunneled` | access | `CONNECT` tunnel closed |
 | `access.tunnel_opened` / `access.websocket_opened` | access | a tunnel or WebSocket is open: these can last for hours, and the line above with the same `request_id` is only written when they close. Without this line, no tunnel and no WebSocket (fail-closed) |
 | `security.auth_missing` / `auth_invalid` / `source_mismatch` | security | no token, unknown token, token from a wrong source address |
-| `security.limit_exceeded` | security | the agent has `max_concurrent_requests` requests open (`limit` is logged) |
+| `security.limit_exceeded` | security | the agent has `max_concurrent_requests` requests open (`reason: concurrency_limit`) or has used up `max_requests_per_minute` (`rate_limit`, with `retry_after` in seconds); `limit` is logged |
 | `security.connection_limit` | security | a connection was reset because its source address holds its share already (`listener`: `proxy` or `health`, `source`, `limit`) |
 | `security.no_rule` | security | no rule allows the request (`reason: no_rule`, `rule_conflict`, `host_shadowed`: the host has rules of its own, a wildcard rule would have allowed it, or `method_not_allowed` for `TRACE`/`TRACK`) |
 | `security.bad_target` | security | target not in proxy form or not normalized (`reason`: `userinfo`, `encoded_host`, `dot_segment`, `bad_port`, `bad_escape` for paths Go would escape again, …) |
@@ -280,6 +283,25 @@ One JSON line per event on stdout (`LOG_FORMAT=text` for development). Every lin
 
 **Fail-closed:** if a `security` line cannot be written, the request gets a 503; while the log is not writable, nothing is forwarded.
 
+**Keep the audit trail.** The lines on stdout are the only record, and secretkeeper cannot see what happens to them afterwards. Whatever collects them can lose them:
+- **journald drops lines.** A service that logs more than 10,000 messages in 30 s loses the rest of that interval (`RateLimitBurst` and `RateLimitIntervalSec` in `journald.conf`, `LogRateLimitBurst` for one unit); journald only notes `Suppressed <n> messages from <unit>`. A request writes one line, or two when it is denied, fails upstream or opens a tunnel or WebSocket (one line when it opens, one when it closes); a secret masked in the response adds one. In 30 s an agent can so cause about three times its `max_requests_per_minute` in lines: the allowance at once plus what refills, two lines each. Keep the sum over all agents below the limit of journald: lower the rates or raise the limit. With Docker, the containers of one daemon share a limit.
+- **Full logs delete the oldest lines.** That holds for journald (`SystemMaxUse`) and for size-capped log files. An access line has about 350 bytes: 100 MB hold some 280,000 requests, which one agent at the default rate sends in about 45 minutes.
+
+So send the lines to a log server while they are written, one that the agents cannot reach, and alert there. Every `security` line is a denial or something that should not happen; the ones to look at first are `security.secret_redacted` (an upstream returned a secret), `security.source_mismatch` (a token is used from somewhere else), `security.ssrf_blocked`, `security.egress_denied` with `sni_mismatch`, `ech` or `not_tls`, `security.git_ref_denied`, `security.limit_exceeded`, `security.connection_limit` and `security.log_redacted`. Alert as well on the note of journald about suppressed messages, and on `/readyz` failing: then the log cannot be written and nothing is forwarded.
+
+With journald, [Grafana Alloy](https://grafana.com/docs/alloy/latest/reference/components/loki/loki.source.journal/) and Loki, as in the compose example (`logging.options.tag`):
+```alloy
+loki.source.journal "secretkeeper" {
+  matches    = "CONTAINER_TAG=secretkeeper"
+  labels     = {service = "secretkeeper"}
+  forward_to = [loki.write.default.receiver]
+}
+```
+```
+# LogQL: security lines of the last five minutes, by event
+sum by (event) (count_over_time({service="secretkeeper"} | json | class="security" [5m])) > 0
+```
+
 ## Endpoints
 The health listener (`listen.health`, default `:9090`) serves `/healthz`, `/readyz` (not ready while the audit log cannot be written, the proxy then refuses every request) and `/metrics` (Prometheus text format: requests by agent, rule and status, denials by reason, redactions, dropped client credentials, open connections, streams and tunnels, refused connections). `/metrics` names agents, rules and secrets (never values), so it answers only loopback without a token. Anything else needs `Authorization: Bearer <token>` with the token whose hash is `listen.metrics_token_sha256` (create it with `secretkeeper token`; it must not be an agent token); without that setting, only loopback gets metrics. Refusals are 401 and logged as `security.metrics_denied`. `/healthz` and `/readyz` stay open for probes. The port takes 64 connections, 16 from one source address, and closes idle ones after 30 s. For Prometheus: `authorization: {credentials_file: /run/secrets/secretkeeper-metrics}`.
 
@@ -292,7 +314,7 @@ $> mise run check-isolation      # real podman networks: the agent only gets out
 ```
 - The image is built from `git archive` (committed files only) with all timestamps set to 0 and without the buildah version label, so the same revision gives the same image ID and the image does not record when it was built.
 - The base image is pinned by digest. The runtime image is `scratch` with only the static binary and the CA certificates: no shell, no packages. It runs as UID 65532 and has a health check (`secretkeeper health`).
-- [`deploy/compose.example.yaml`](deploy/compose.example.yaml) shows the intended setup: read-only root file system, all capabilities dropped, `no-new-privileges`, an init process, memory, PID and CPU limits, size-capped logs. The agents are in an `internal: true` network together with secretkeeper, which is the only service with a second network to the outside. The agent has no other way out.
+- [`deploy/compose.example.yaml`](deploy/compose.example.yaml) shows the intended setup: read-only root file system, all capabilities dropped, `no-new-privileges`, an init process, memory, PID and CPU limits, logs to journald under a fixed tag. The agents are in an `internal: true` network together with secretkeeper, which is the only service with a second network to the outside. The agent has no other way out.
 - CI builds the image on every push but never publishes it.
 
 ## Setup tools

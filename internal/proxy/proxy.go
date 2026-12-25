@@ -93,6 +93,8 @@ type Server struct {
 	state        *configurationState // fixed at New, no reload
 	// limiter counts open requests per agent.
 	limiter concurrencyLimiter
+	// rates meters the requests of each agent.
+	rates rateLimiter
 	// connections tracks hijacked connections and handlers for Shutdown.
 	connections connectionTracker
 }
@@ -119,6 +121,7 @@ func New(logger *logging.Logger, registry *metrics.Registry, configuration *conf
 		agentNames = append(agentNames, agent.Name)
 	}
 	server.limiter = newConcurrencyLimiter(agentNames)
+	server.rates = newRateLimiter(agentNames)
 	state := &configurationState{
 		configuration: configuration,
 		rules:         map[*config.Rule]*ruleRuntime{},
@@ -274,6 +277,14 @@ func (server *Server) ServeHTTP(responseWriter http.ResponseWriter, request *htt
 		return
 	}
 
+	// Every request with a valid token counts against the rate, whatever
+	// becomes of it: denials cost a log line as well.
+	if admitted, retryAfterSeconds := server.rates.admit(identity.Agent.Name, identity.Agent.MaxRequestsPerMinute, details.start); !admitted {
+		details.retryAfterSeconds = retryAfterSeconds
+		server.deny(responseWriter, details, http.StatusTooManyRequests, "security.limit_exceeded", "rate_limit", "too many requests per minute for this agent",
+			slog.Int("limit", identity.Agent.MaxRequestsPerMinute), slog.Int("retry_after", retryAfterSeconds))
+		return
+	}
 	if !server.limiter.acquire(identity.Agent.Name, identity.Agent.MaxConcurrentRequests) {
 		server.deny(responseWriter, details, http.StatusTooManyRequests, "security.limit_exceeded", "concurrency_limit", "too many open requests for this agent",
 			slog.Int("limit", identity.Agent.MaxConcurrentRequests))
@@ -455,6 +466,8 @@ func publicMessage(status int) string {
 		return "invalid proxy request target"
 	case http.StatusForbidden:
 		return "request not allowed by secretkeeper policy"
+	case http.StatusTooManyRequests:
+		return "too many requests for this agent"
 	case http.StatusServiceUnavailable:
 		return "proxy unavailable"
 	case http.StatusGatewayTimeout:

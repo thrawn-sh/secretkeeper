@@ -168,6 +168,27 @@ func TestMaxConcurrentRequests(test *testing.T) {
 	}
 }
 
+func TestMaxRequestsPerMinute(test *testing.T) {
+	services := "services:\n  - {name: a, agents: [personal], target: \"https://a.example.com:443\", methods: [GET], paths: [/]}\n"
+	document := strings.Replace(header, "work: {token_sha256: \""+hashWork+"\"", "work: {max_requests_per_minute: 90, token_sha256: \""+hashWork+"\"", 1) + services
+	configuration, loadError := Parse([]byte(document), "/etc/secretkeeper", fakeOptions())
+	if loadError != nil {
+		test.Fatal(loadError)
+	}
+	if rate := configuration.Agent("personal").MaxRequestsPerMinute; rate != DefaultMaxRequestsPerMinute {
+		test.Errorf("default rate %d", rate)
+	}
+	if rate := configuration.Agent("work").MaxRequestsPerMinute; rate != 90 {
+		test.Errorf("rate %d", rate)
+	}
+	for _, invalid := range []string{"0", "-1", "1000001"} {
+		broken := strings.Replace(document, "max_requests_per_minute: 90", "max_requests_per_minute: "+invalid, 1)
+		if text := parseErrorText(test, broken); !strings.Contains(text, "max_requests_per_minute must be between") {
+			test.Errorf("%s: %s", invalid, text)
+		}
+	}
+}
+
 func TestLoadChecks(test *testing.T) {
 	withServices := func(services string) string { return header + "services:\n" + services }
 	testCases := []struct{ document, want string }{

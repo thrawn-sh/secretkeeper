@@ -2,7 +2,12 @@
 
 package proxy
 
-import "sync/atomic"
+import (
+	"math"
+	"sync"
+	"sync/atomic"
+	"time"
+)
 
 // concurrencyLimiter counts the open requests of each agent. The agents
 // are fixed at start, so the map is only read after newConcurrencyLimiter.
@@ -38,4 +43,50 @@ func (limiter *concurrencyLimiter) release(agent string) {
 	if counter := limiter.active[agent]; counter != nil {
 		counter.Add(-1)
 	}
+}
+
+// rateLimiter meters the requests of each agent. Like the concurrency
+// limiter, its map is only read after newRateLimiter.
+type rateLimiter struct {
+	meters map[string]*requestMeter
+}
+
+// requestMeter is a leaky bucket: every admitted request raises the level
+// by one, and the level drains at the agent's rate. A request is admitted
+// while the level stays within one minute's allowance, so an agent may send
+// that many at once and then as many as drain.
+type requestMeter struct {
+	mutex   sync.Mutex
+	level   float64
+	updated time.Time
+}
+
+func newRateLimiter(agents []string) rateLimiter {
+	limiter := rateLimiter{meters: make(map[string]*requestMeter, len(agents))}
+	for _, agent := range agents {
+		limiter.meters[agent] = new(requestMeter)
+	}
+	return limiter
+}
+
+// admit counts one request of agent at the given time. A refused request
+// is not counted; retryAfterSeconds then says when the next one fits.
+func (limiter *rateLimiter) admit(agent string, perMinute int, now time.Time) (admitted bool, retryAfterSeconds int) {
+	meter := limiter.meters[agent]
+	if meter == nil || perMinute < 1 {
+		return false, 1
+	}
+	perSecond := float64(perMinute) / 60
+	meter.mutex.Lock()
+	defer meter.mutex.Unlock()
+	if elapsed := now.Sub(meter.updated).Seconds(); elapsed > 0 {
+		meter.level = max(0, meter.level-elapsed*perSecond)
+		meter.updated = now
+	}
+	excess := meter.level + 1 - float64(perMinute)
+	if excess <= 0 {
+		meter.level++
+		return true, 0
+	}
+	return false, max(1, int(math.Ceil(excess/perSecond)))
 }

@@ -38,7 +38,8 @@
         "properties": {
           "token_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "printed by: secretkeeper token" },
           "sources": { "type": "array", "items": { "type": "string" }, "description": "allowed source IPs or CIDRs (empty: any)" },
-          "max_concurrent_requests": { "type": "integer", "minimum": 1, "maximum": 10000, "description": "open requests, streams and tunnels at the same time (default 64)" }
+          "max_concurrent_requests": { "type": "integer", "minimum": 1, "maximum": 10000, "description": "open requests, streams and tunnels at the same time (default 64)" },
+          "max_requests_per_minute": { "type": "integer", "minimum": 1, "maximum": 1000000, "description": "request allowance: this many at once, refilled evenly at this rate (default 6000)" }
         }
       }
     },

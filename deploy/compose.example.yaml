@@ -40,16 +40,18 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
-    # The output is the audit log. json-file keeps it in the container's
-    # storage (Docker and Podman alike), rotated over 10 files of 10 MB, so
-    # an agent cannot push earlier lines out with a few thousand requests.
-    # It is removed with the container: for an audit trail that outlives
-    # it, use journald or ship the lines to a log server.
+    # The output is the audit log. journald (the default of podman) keeps
+    # it outside the container; the tag names the lines there
+    # (CONTAINER_TAG, SYSLOG_IDENTIFIER). Lines can still get lost without
+    # secretkeeper noticing: journald drops what one service logs beyond
+    # 10000 messages in 30 s, and it deletes the oldest entries when its
+    # space is used up. Keep max_requests_per_minute of the agents below
+    # that, and send the lines to a log server while they are written
+    # (README, "Keep the audit trail").
     logging:
-      driver: "json-file"
+      driver: journald
       options:
-        max-size: "10m"
-        max-file: "10"
+        tag: secretkeeper
     restart: unless-stopped
     # Longer than listen.shutdown_seconds in config.yaml (default 10), so that
     # open requests can finish before the container is killed.

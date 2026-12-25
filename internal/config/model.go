@@ -76,6 +76,9 @@ type Agent struct {
 	// MaxConcurrentRequests limits the requests, streams and tunnels the
 	// agent may have open at the same time.
 	MaxConcurrentRequests int
+	// MaxRequestsPerMinute is the request allowance of the agent: this
+	// many at once, refilled evenly at this rate.
+	MaxRequestsPerMinute int
 }
 
 // DefaultMaxConcurrentRequests applies when an agent sets no limit.
@@ -83,6 +86,16 @@ const DefaultMaxConcurrentRequests = 64
 
 // maximumConcurrentRequests is the highest limit accepted.
 const maximumConcurrentRequests = 10000
+
+// DefaultMaxRequestsPerMinute applies when an agent sets no rate. It is far
+// above what a coding agent sends (a package installation through proxy
+// URLs comes closest) and far below what a loop can send: a flood of
+// allowed requests can then not push earlier lines out of a rotated audit
+// log within minutes.
+const DefaultMaxRequestsPerMinute = 6000
+
+// maximumRequestsPerMinute is the highest rate accepted.
+const maximumRequestsPerMinute = 1000000
 
 // Agent returns the agent with the given name.
 func (configuration *Config) Agent(name string) *Agent {

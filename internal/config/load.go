@@ -287,11 +287,17 @@ func (loader *loader) loadAgents(rawAgents map[string]rawAgent) {
 			loader.addProblem(where, "invalid agent name")
 			continue
 		}
-		agent := &Agent{Name: agentName, MaxConcurrentRequests: DefaultMaxConcurrentRequests}
+		agent := &Agent{Name: agentName, MaxConcurrentRequests: DefaultMaxConcurrentRequests, MaxRequestsPerMinute: DefaultMaxRequestsPerMinute}
 		if rawAgent.MaxConcurrentRequests != nil {
 			agent.MaxConcurrentRequests = *rawAgent.MaxConcurrentRequests
 			if agent.MaxConcurrentRequests < 1 || agent.MaxConcurrentRequests > maximumConcurrentRequests {
 				loader.addProblem(where, "max_concurrent_requests must be between 1 and %d", maximumConcurrentRequests)
+			}
+		}
+		if rawAgent.MaxRequestsPerMinute != nil {
+			agent.MaxRequestsPerMinute = *rawAgent.MaxRequestsPerMinute
+			if agent.MaxRequestsPerMinute < 1 || agent.MaxRequestsPerMinute > maximumRequestsPerMinute {
+				loader.addProblem(where, "max_requests_per_minute must be between 1 and %d", maximumRequestsPerMinute)
 			}
 		}
 		hash, decodeError := hex.DecodeString(rawAgent.TokenSHA256)
