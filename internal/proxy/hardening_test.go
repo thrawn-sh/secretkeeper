@@ -102,7 +102,7 @@ func TestRequestHeaderFilter(test *testing.T) {
 		}
 	}
 
-	for name, value := range map[string]string{"h2c": "h2c", "two protocols": "websocket, h2c", "websocket on https": "websocket"} {
+	for name, value := range map[string]string{"h2c": "h2c", "two protocols": "websocket, h2c", "another protocol": "TLS/1.3"} {
 		test.Run(name, func(test *testing.T) {
 			request, _ := http.NewRequestWithContext(test.Context(), http.MethodGet, testHarness.proxyURL(upstream, "/v1/x"), nil)
 			request.Header.Set("Connection", "Upgrade")

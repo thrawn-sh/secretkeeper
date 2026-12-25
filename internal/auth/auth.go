@@ -42,8 +42,11 @@ func wellFormed(token string) bool {
 	return decodeError == nil
 }
 
-// Headers searched for a token, in order.
-var tokenHeaders = []string{"Proxy-Authorization", "X-Api-Key", "Authorization"}
+// Headers searched for a token, in order: the proxy's own header, then the
+// headers in which API clients send their key (the agent token takes the
+// place of the key): x-api-key (Anthropic), Authorization (OpenAI and
+// compatible), x-goog-api-key (Gemini), api-key (Azure OpenAI).
+var tokenHeaders = []string{"Proxy-Authorization", "X-Api-Key", "Authorization", "X-Goog-Api-Key", "Api-Key"}
 
 // Result of Identify.
 type Result struct {

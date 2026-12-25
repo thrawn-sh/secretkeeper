@@ -59,27 +59,67 @@ func parseErrorText(test *testing.T, document string) string {
 	return loadError.Error()
 }
 
-func TestExampleConfig(test *testing.T) {
+// exampleDocument is config.example.yaml with token hashes in place of its
+// placeholders.
+func exampleDocument(test *testing.T) string {
+	test.Helper()
 	data, readError := os.ReadFile("../../config.example.yaml")
 	if readError != nil {
 		test.Fatal(readError)
 	}
-	// The example has placeholders instead of hashes.
-	placeholderPattern := regexp.MustCompile(`"<sha256 of the agent token>"`)
 	placeholderCount := 0
-	data = placeholderPattern.ReplaceAllFunc(data, func([]byte) []byte {
+	return regexp.MustCompile(`"<sha256 of the agent token>"`).ReplaceAllStringFunc(string(data), func(string) string {
 		placeholderCount++
-		return []byte(`"` + strings.Repeat(string(rune('a'+placeholderCount)), 64) + `"`)
+		return `"` + strings.Repeat(string(rune('a'+placeholderCount)), 64) + `"`
 	})
-	configuration, loadError := Parse(data, ".", fakeOptions())
+}
+
+func TestExampleConfig(test *testing.T) {
+	configuration, loadError := Parse([]byte(exampleDocument(test)), ".", fakeOptions())
 	if loadError != nil {
 		test.Fatal(loadError)
 	}
 	if len(configuration.Rules) < 10 {
 		test.Fatalf("only %d rules", len(configuration.Rules))
 	}
+	// The example is what people copy: it must not start with a warning.
 	for _, warning := range configuration.Warnings {
-		test.Logf("warning: %s", warning)
+		test.Errorf("the example warns: %s", warning)
+	}
+}
+
+// TestExampleRequests pins what the example grants: the calls the clients of
+// the README make, and a few that must stay outside.
+func TestExampleRequests(test *testing.T) {
+	configuration, loadError := Parse([]byte(exampleDocument(test)), ".", fakeOptions())
+	if loadError != nil {
+		test.Fatal(loadError)
+	}
+	testCases := []struct{ agent, method, proxyPath, rule string }{
+		{"personal", "POST", "/https/api.anthropic.com/443/v1/messages", "anthropic"},
+		{"personal", "POST", "/https/api.anthropic.com/443/v1/messages/count_tokens", "anthropic"},
+		{"personal", "GET", "/https/api.anthropic.com/443/v1/files", ""},
+		{"work", "POST", "/https/api.anthropic.com/443/v1/messages", ""},
+		{"work", "POST", "/https/llm-gateway.example.com/443/v1/messages", "llm-gateway"},
+		{"personal", "POST", "/https/api.openai.com/443/v1/responses", "openai/generate"},
+		{"personal", "POST", "/https/api.openai.com/443/v1/chat/completions", "openai/generate"},
+		{"personal", "GET", "/https/api.openai.com/443/v1/models", "openai/models"},
+		{"personal", "GET", "/https/api.openai.com/443/v1/responses", ""},
+		{"personal", "POST", "/https/api.openai.com/443/v1/files", ""},
+		{"personal", "GET", "/https/api.openai.com/443/v1/organization/admin_api_keys", ""},
+		{"personal", "POST", "/https/generativelanguage.googleapis.com/443/v1beta/models/gemini-pro:streamGenerateContent?alt=sse", "gemini"},
+		{"personal", "POST", "/https/generativelanguage.googleapis.com/443/v1beta/files", ""},
+		{"personal", "GET", "/https/generativelanguage.googleapis.com/443/v1beta/models/gemini-pro", ""},
+	}
+	for _, testCase := range testCases {
+		match, deny := configuration.Match(makeRequest(testCase.agent, testCase.method, testCase.proxyPath))
+		got := ""
+		if match != nil {
+			got = match.Rule.ID
+		}
+		if got != testCase.rule {
+			test.Errorf("%s %s %s = %q (%s), want %q", testCase.agent, testCase.method, testCase.proxyPath, got, deny, testCase.rule)
+		}
 	}
 }
 
@@ -773,12 +813,9 @@ func TestEgressDefaults(test *testing.T) {
 
 // The commented-out egress block of the example is valid once uncommented.
 func TestExampleEgressBlock(test *testing.T) {
-	data, readError := os.ReadFile("../../config.example.yaml")
-	if readError != nil {
-		test.Fatal(readError)
-	}
+	data := exampleDocument(test)
 	var block []string
-	for _, line := range strings.Split(string(data), "\n") {
+	for _, line := range strings.Split(data, "\n") {
 		if strings.HasPrefix(line, "#egress:") || (len(block) > 0 && strings.HasPrefix(line, "#  ")) {
 			block = append(block, strings.TrimPrefix(line, "#"))
 		} else if len(block) > 0 {
@@ -790,12 +827,7 @@ func TestExampleEgressBlock(test *testing.T) {
 	}
 	// Together with the example's own services: no host of the block may have a
 	// service rule (it would never apply).
-	document := strings.Replace(string(data), "#egress:\n", strings.Join(block, "\n")+"\n#replaced:\n", 1)
-	placeholderCount := 0
-	document = regexp.MustCompile(`"<sha256 of the agent token>"`).ReplaceAllStringFunc(document, func(string) string {
-		placeholderCount++
-		return `"` + strings.Repeat(string(rune('a'+placeholderCount)), 64) + `"`
-	})
+	document := strings.Replace(data, "#egress:\n", strings.Join(block, "\n")+"\n#replaced:\n", 1)
 	configuration, loadError := Parse([]byte(document), ".", fakeOptions())
 	if loadError != nil {
 		test.Fatal(loadError)

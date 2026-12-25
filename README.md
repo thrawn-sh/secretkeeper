@@ -55,11 +55,11 @@ http://<proxy>/<scheme>/<host>/<port>/<path>?<query>
 ```
 `scheme` is `https` or `wss` (`http`/`ws` only without secrets), the port is mandatory. Before matching, the target is normalized; anything ambiguous is rejected rather than cleaned up: userinfo, percent-encoded host characters, non-canonical IPs (`127.1`), dot segments (also encoded, `%2e%2e`), empty segments, ports with leading zeros. The query is forwarded unchanged.
 
-The agent token is accepted in `Proxy-Authorization` (`Bearer`, or `Basic` with the token as user or password), `x-api-key` or `Authorization`, in this order. With `sources`, an agent's token only works from those addresses (`security.source_mismatch` otherwise); `check` warns about agents without it, because the token then works for whoever reads it. The header that carried it is removed, and every header value containing something shaped like a `skp_` token is dropped before forwarding. Tokens the agent writes into the query or body are not touched.
+The agent token is accepted in `Proxy-Authorization` (`Bearer`, or `Basic` with the token as user or password), `x-api-key`, `Authorization`, `x-goog-api-key` or `api-key`, in this order: the proxy's own header, then the headers in which API clients send their key. With `sources`, an agent's token only works from those addresses (`security.source_mismatch` otherwise); `check` warns about agents without it, because the token then works for whoever reads it. The header that carried it is removed, and every header value containing something shaped like a `skp_` token is dropped before forwarding. Tokens the agent writes into the query or body are not touched.
 
-Method and path override headers (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`, `X-Original-URL`, `X-Rewrite-URL`) are removed, because some upstream frameworks would apply them after the rule check. `Upgrade` is only allowed as `websocket` on `ws`/`wss` targets.
+Method and path override headers (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`, `X-Original-URL`, `X-Rewrite-URL`) are removed, because some upstream frameworks would apply them after the rule check. `Upgrade` is only allowed as `websocket`. The proxy URL may then say `wss` or `https`: clients that derive the WebSocket URL from an HTTP base URL keep `https`, and a rule for an `https` target covers `wss` anyway.
 
-Each agent may have at most `max_concurrent_requests` requests open at the same time (default 64, set per agent); open streams, WebSockets and `CONNECT` tunnels count until they close. Beyond that the proxy answers `429`.
+Each agent may have at most `max_concurrent_requests` requests open at the same time (default 64, set per agent); open streams, WebSockets and `CONNECT` tunnels count until they close. Beyond that the proxy answers `429` with `Retry-After`.
 
 The proxy port holds at most `listen.max_connections` connections at the same time (default 1024). Inbound is HTTP/1.1, so every open request, stream, WebSocket, tunnel and idle keep-alive connection is one; further connections wait until one closes. One source address may hold `listen.max_connections_per_source` of them (default: a quarter). A connection beyond that is reset at once and logged as `security.connection_limit`, so a single container cannot take every slot without ever sending a token. Raise both for many agents, and the second one where agents share an address. Every forwarded request needs two file descriptors; `serve` warns when the limit of the process (`ulimit -n`) is too low for the setting.
 
@@ -144,11 +144,54 @@ secretkeeper itself never puts a secret anywhere but the configured header, quer
 - **New credentials.** With the injected secret the agent can create or rotate credentials (for example GitLab `POST /personal_access_tokens/self/rotate`, deploy keys, OAuth applications). The new value is unknown to secretkeeper and reaches the agent unmasked. Never allow token or key management paths, and issue tokens without those permissions.
 
 ## Clients
+Every client is set up the same way: its base URL is the proxy URL of the API, and the agent token takes the place of the API key. The real key exists in secretkeeper only. This serves API keys and long-lived tokens. A login the client renews itself (subscription and cloud sign-ins, AWS request signing, Google application default credentials, Microsoft Entra ID) would have to live in the agent container, which is what secretkeeper is there to avoid.
+
+Claude Code was run end to end against a stub (2.1.347). The entries for Codex CLI, OpenCode and Hermes Agent follow their documentation and were not run; check the field names against the version you use.
+
 ```bash
-# Claude Code
+# Claude Code: sends the token as x-api-key
 ANTHROPIC_BASE_URL=http://secretkeeper:8080/https/api.anthropic.com/443
 ANTHROPIC_API_KEY=skp_…                     # the agent token
 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+```
+```toml
+# Codex CLI, ~/.codex/config.toml (user level): sends the token as Authorization: Bearer.
+# The rule needs POST /v1/responses and GET /v1/models.
+model_provider = "secretkeeper"
+
+[model_providers.secretkeeper]
+name = "OpenAI through secretkeeper"
+base_url = "http://secretkeeper:8080/https/api.openai.com/443/v1"
+env_key = "SECRETKEEPER_TOKEN"              # environment variable with the agent token
+wire_api = "responses"
+```
+```jsonc
+// OpenCode, opencode.jsonc: an OpenAI-compatible API. For a built-in provider, set the same
+// two settings under its id; the path after the port is the one of its usual base URL.
+{
+  "providers": {
+    "gateway": {
+      "name": "Gateway through secretkeeper",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://secretkeeper:8080/https/llm-gateway.example.com/443/v1",
+        "apiKey": "{env:SECRETKEEPER_TOKEN}",
+      },
+      "models": { "<model id>": {} },
+    },
+  },
+}
+```
+```yaml
+# Hermes Agent, ~/.hermes/config.yaml
+providers:
+  anthropic:
+    api: http://secretkeeper:8080/https/api.anthropic.com/443
+    key_env: SECRETKEEPER_TOKEN             # environment variable with the agent token
+    transport: anthropic_messages           # or chat_completions with a base URL ending in /v1
+model:
+  default: <model id>
+  provider: custom:anthropic
 ```
 ```ini
 # ~/.gitconfig
@@ -162,6 +205,13 @@ CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 HTTPS_PROXY="http://agent:${AGENT_TOKEN}@secretkeeper:8080"   # AGENT_TOKEN=skp_…
 NO_PROXY=secretkeeper
 ```
+
+What to know per client:
+- **Claude Code:** the domain check of its WebFetch tool goes to `api.anthropic.com` directly and fails in an isolated network; `skipWebFetchPreflight` in its settings turns the check off.
+- **Codex CLI:** with a provider entry as above it keeps to HTTP. Its built-in OpenAI provider (`openai_base_url`) tries a WebSocket on `/v1/responses` first: allow `GET` on that path as well, or it gets `403` there. WebSocket frames are not scanned for secrets.
+- **Gemini and Azure OpenAI clients** send the key as `x-goog-api-key` and `api-key`; the token is accepted in both, and the rule injects the real key into the same header.
+- **Hermes Agent** also has a messaging gateway and tool backends with hosts of their own. A Telegram bot token is part of the URL path, where secretkeeper cannot inject.
+- **Any client:** what it sends besides the API key is its own: a rule that injects a secret drops other credentials (see "Credentials of the client").
 
 ## Package managers
 Package managers go through `CONNECT` with an egress allow list. The proxy URL form is the stricter path in general, but it does not fit them well:
@@ -213,7 +263,7 @@ One JSON line per event on stdout (`LOG_FORMAT=text` for development). Every lin
 | `security.bad_target` | security | target not in proxy form or not normalized (`reason`: `userinfo`, `encoded_host`, `dot_segment`, `bad_port`, `bad_escape` for paths Go would escape again, …) |
 | `security.ssrf_blocked` | security | target resolves to a private address without allowance |
 | `security.plain_with_secret` | security | secret over `http`/`ws` |
-| `security.upgrade_denied` | security | `Upgrade` other than `websocket` on a `ws`/`wss` target |
+| `security.upgrade_denied` | security | `Upgrade` other than `websocket` |
 | `security.git_ref_denied` | security | push refused: a ref that is not allowed (`reason: ref_not_allowed`, with `ref`), a push option the rule does not list (`push_option_not_allowed`, with the name as `option`), or a body that cannot be checked (`push_encoded`, `push_unreadable`) |
 | `security.credential_dropped` | security | the client sent credentials of its own to a rule that injects a secret; they were not forwarded (`names`, `count`) |
 | `security.egress_denied` | security | `CONNECT` denied (`bad_port`, `bad_host`, `not_allowed`, `service_host`, `private_target`) or tunnel closed after the ClientHello (`not_tls`, `sni_mismatch`, `ech`, with `server_name`) |

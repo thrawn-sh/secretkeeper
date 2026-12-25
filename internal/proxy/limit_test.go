@@ -46,6 +46,10 @@ func TestConcurrencyLimitPerAgent(test *testing.T) {
 	if reply.StatusCode != http.StatusTooManyRequests {
 		test.Errorf("second request while one is open: status %d", reply.StatusCode)
 	}
+	// Clients that honour Retry-After back off instead of retrying at once.
+	if retryAfter := reply.Header.Get("Retry-After"); retryAfter != "1" {
+		test.Errorf("Retry-After %q, want 1", retryAfter)
+	}
 	if !strings.Contains(testHarness.logs.String(), `"event":"security.limit_exceeded"`) {
 		test.Errorf("limit denial not logged")
 	}

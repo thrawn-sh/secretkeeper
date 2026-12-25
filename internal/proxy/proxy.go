@@ -153,6 +153,8 @@ type requestDetails struct {
 	requestBody          *countingReader
 	responseRecorder     *recorder
 	denied               bool
+	// retryAfterSeconds is the Retry-After of a 429; at least 1.
+	retryAfterSeconds int
 	// cancelUpstream ends the upstream request (idle timeout).
 	cancelUpstream context.CancelCauseFunc
 }
@@ -324,11 +326,13 @@ func (server *Server) ServeHTTP(responseWriter http.ResponseWriter, request *htt
 	}
 
 	if upgrades := request.Header.Values("Upgrade"); len(upgrades) > 0 {
-		// Only WebSocket upgrades on ws/wss targets; other protocols
-		// (h2c, TLS upgrade, custom) would leave the checked HTTP path.
-		if len(upgrades) > 1 || !strings.EqualFold(strings.TrimSpace(upgrades[0]), "websocket") ||
-			requestTarget.Scheme != "ws" && requestTarget.Scheme != "wss" {
-			server.deny(responseWriter, details, http.StatusForbidden, "security.upgrade_denied", "upgrade_denied", "only WebSocket upgrades on ws/wss targets are allowed")
+		// Only WebSocket upgrades; other protocols (h2c, TLS upgrade,
+		// custom) would leave the checked HTTP path. The scheme in the
+		// proxy URL may be https as well as wss: clients that derive the
+		// WebSocket URL from an HTTP base URL keep its path, and a rule for
+		// an https target covers wss anyway.
+		if len(upgrades) > 1 || !strings.EqualFold(strings.TrimSpace(upgrades[0]), "websocket") {
+			server.deny(responseWriter, details, http.StatusForbidden, "security.upgrade_denied", "upgrade_denied", "only WebSocket upgrades are allowed")
 			return
 		}
 	}
@@ -395,8 +399,12 @@ func (body *joinedBody) Close() error { return body.closer.Close() }
 // answers with a generic JSON error.
 func (server *Server) deny(responseWriter http.ResponseWriter, details *requestDetails, status int, event, reason, detail string, extra ...slog.Attr) {
 	status, reason = server.logDenial(details, status, event, reason, detail, extra...)
-	if status == http.StatusProxyAuthRequired {
+	switch status {
+	case http.StatusProxyAuthRequired:
 		responseWriter.Header().Set("Proxy-Authenticate", `Basic realm="secretkeeper"`)
+	case http.StatusTooManyRequests:
+		// Clients that honour it back off instead of retrying at once.
+		responseWriter.Header().Set("Retry-After", strconv.Itoa(max(details.retryAfterSeconds, 1)))
 	}
 	writeErrorResponse(responseWriter, status, reason, publicMessage(status))
 }

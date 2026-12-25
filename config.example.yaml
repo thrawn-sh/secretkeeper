@@ -121,6 +121,31 @@ services:
     methods: [POST]
     paths: [/v1/]
 
+  - name: openai                  # Codex CLI and other OpenAI clients: Authorization: Bearer
+    agents: [personal]
+    target: https://api.openai.com:443
+    secret: /run/secrets/openai
+    inject:
+      - header: Authorization
+        value: "Bearer {secret}"
+    rules:
+      - name: generate
+        methods: [POST]
+        paths: [/v1/responses, /v1/chat/completions]
+      - name: models
+        methods: [GET]
+        paths: [/v1/models]
+
+  - name: gemini                  # the key travels as x-goog-api-key
+    agents: [personal]
+    target: https://generativelanguage.googleapis.com:443
+    secret: /run/secrets/gemini
+    inject:
+      - header: x-goog-api-key
+        value: "{secret}"
+    methods: [POST]
+    paths: ["/v1beta/models/*"]   # models/<model>:generateContent is one segment
+
   # ── Self-hosted Gitea on an internal address ─────────────────────────────
   - name: gitea
     agents: [personal]
