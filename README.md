@@ -16,7 +16,7 @@ A coding agent (Claude Code, OpenCode, …) can be turned against its user throu
 
 No TLS interception, no custom CA.
 
-**Threat model:** the agent itself is the attacker. It can send any request to the proxy, with any header, path or body. secretkeeper guarantees that no secret value reaches the agent, that a secret only goes to the normalized target of its rule over verified TLS, that an agent can only use its own rules, and that nothing is forwarded without a matching rule. It does not prevent misuse *within* a rule: whatever a token allows, the agent can do. Cut tokens narrowly and restrict methods and paths.
+**Threat model:** the agent itself is the attacker. It can send any request to the proxy, with any header, path or body. secretkeeper guarantees that no secret value reaches the agent, that a secret only goes to the normalized target of its rule over verified TLS, that an agent can only use its own rules, and that nothing is forwarded without a matching rule. It does not prevent misuse *within* a rule: whatever a token allows, the agent can do. Cut tokens narrowly and restrict methods and paths. What the setup has to provide besides is listed in "Around the proxy".
 
 ## Quick start
 ```sh
@@ -146,6 +146,17 @@ secretkeeper itself never puts a secret anywhere but the configured header, quer
 - **Stored requests.** A service that stores headers or full URLs where the agent can read them later (webhook or request logs, error reports, request inspectors) stores the secret. Query injection is the most exposed: URLs end up in logs, pagination links and error messages, and some frameworks merge query parameters into form bodies. Prefer header injection.
 - **Unmasked read-back.** Masking covers the listed encodings, not the binary content types above, WebSocket frames or other transformations (split, archived, encrypted, HTML entities, UTF-16). If a service stores the secret, the agent can usually fetch it in such a form.
 - **New credentials.** With the injected secret the agent can create or rotate credentials (for example GitLab `POST /personal_access_tokens/self/rotate`, deploy keys, OAuth applications). The new value is unknown to secretkeeper and reaches the agent unmasked. Never allow token or key management paths, and issue tokens without those permissions.
+- **Other secrets the service holds.** What an allowed read returns is the agent's, and it is not masked unless it is a secret loaded here. See "Read rules on forge APIs" below.
+
+## Around the proxy
+secretkeeper decides what passes through it. That nothing passes around it, and that an allowed request brings back nothing the agent should not have, is up to the setup:
+
+- **One way out.** The agent containers are in an `internal` network, and secretkeeper is the only member with a route out. `mise run check-isolation` sets up such a network with podman and tries the other ways from a test agent: routes and direct connections over IPv4 and IPv6, DNS to an outside server, external names through the network's own DNS (data leaves in the queries), ICMP, cloud metadata, open ports on the gateway, the container engine socket. Run it on the host that runs the agents: until it passes there, "no other way out" is an assumption.
+- **One network per zone.** Containers in one network reach each other directly, and the proxy port is plain HTTP. Agents that share a network can pass data to each other without the proxy, and one that has `NET_RAW` or `NET_ADMIN` can read the tokens of the others from the network and take their addresses, which defeats `sources`. Give agents that must not act for each other a network each, as in [`deploy/compose.example.yaml`](deploy/compose.example.yaml), keep `cap_drop: [ALL]` on every agent container, and set `sources` for every agent.
+- **No credential in the agent container** other than the agent token. What the agent process can read needs no proxy to leak: API keys in environment variables and `.env` files, git credential helpers and tokens in remote URLs, a mounted home directory, the login files of a harness (a sign-in that renews itself is the usual case), SSH keys or a forwarded SSH agent, cloud credentials, the container engine socket.
+- **Read rules on forge APIs.** `GET` on a whole API reads whatever the token can read, and a forge keeps more than code there: file contents and archives of every repository the token sees, whatever `git.repos` says (Gitea `/raw/` and `/archive/`, GitHub `/contents/`, GitLab `/repository/files/`), CI/CD variables with their values (GitLab `/projects/:id/variables`), job logs and artifacts, webhook settings, the secrets a secret scanner found (GitHub `/secret-scanning/alerts`). secretkeeper does not know these values, so they reach the agent unmasked. Issue the token with the least rights (never an administrator's, read-only where the agent only reads, limited to the repositories it works on), and list the paths the agent needs, as [`config.example.yaml`](config.example.yaml) does.
+- **CI on agent branches.** An agent that may push `refs/heads/agent/*` writes the workflow files of that branch. A forge that runs them on push with repository or organization secrets hands those secrets to the agent, in a job that runs outside the agent's network. Limit secrets and runners to protected branches, or require an approval before a workflow runs on an agent branch. The same goes for everything else that acts on a push: deploy hooks, preview environments, push options (`push_options`).
+- **Data leaves where the agent may write.** No secret passes secretkeeper, but everything else the agent can read (the code, the conversation, what it fetched with an injected token) can leave through any write a rule allows: an issue, a comment, a push, a prompt to an LLM API. Those at least are logged. Through a `CONNECT` tunnel it leaves unseen: every allowed host that takes uploads from an account of the agent's own is a way out (package registries accept publishes; the Go module proxy fetches whatever module path the agent names, from any host). Leave `egress` off where you can, or reach registries through the proxy URL form with `methods: [GET]` or through a read-only mirror. A helper service in the agent network with a way out of its own (a search service, an MCP server, a fetch tool) is a second exit that secretkeeper neither checks nor logs.
 
 ## Clients
 Every client is set up the same way: its base URL is the proxy URL of the API, and the agent token takes the place of the API key. The real key exists in secretkeeper only. This serves API keys and long-lived tokens. A login the client renews itself (subscription and cloud sign-ins, AWS request signing, Google application default credentials, Microsoft Entra ID) would have to live in the agent container, which is what secretkeeper is there to avoid.
@@ -321,7 +332,7 @@ $> mise run check-isolation      # real podman networks: the agent only gets out
 ```
 - The image is built from `git archive` (committed files only) with all timestamps set to 0 and without the buildah version label, so the same revision gives the same image ID and the image does not record when it was built.
 - The base image is pinned by digest. The runtime image is `scratch` with only the static binary and the CA certificates: no shell, no packages. It runs as UID 65532 and has a health check (`secretkeeper health`).
-- [`deploy/compose.example.yaml`](deploy/compose.example.yaml) shows the intended setup: read-only root file system, all capabilities dropped, `no-new-privileges`, an init process, memory, PID and CPU limits, logs to journald under a fixed tag. The agents are in an `internal: true` network together with secretkeeper, which is the only service with a second network to the outside. The agent has no other way out.
+- [`deploy/compose.example.yaml`](deploy/compose.example.yaml) shows the intended setup: read-only root file system, all capabilities dropped, `no-new-privileges`, an init process, memory, PID and CPU limits, logs to journald under a fixed tag. Every zone of agents has an `internal: true` network of its own with secretkeeper in it, which is the only service that also has a network to the outside (see "Around the proxy").
 - CI builds the image on every push but never publishes it.
 
 ## Setup tools
@@ -345,6 +356,17 @@ $> SECRETKEEPER_TEST_CLAUDE="$(command -v claude)" mise exec -- go test -run Tes
 $> mise run build
 $> ./secretkeeper version
 ```
+
+## Upgrading
+There are no releases yet. Changes of December 2026 that need action on an existing setup:
+
+- **Rotate the secrets** of an instance built before 2026-12-25 (commit `8127206`) if an agent you do not trust could reach it. Until then the sizes of the chunks of a streamed response could tell an agent the bytes of a loaded secret.
+- A rule with a secret forwards no other credential of the client and no `Set-Cookie` of the upstream; `forward_credentials` lists exceptions.
+- `git push -o …` needs `push_options` on the rule.
+- A secret shorter than 20 bytes needs `allow_short_secret: true` on its service.
+- One source address may hold a quarter of `listen.max_connections` (`listen.max_connections_per_source`), and an agent may send 6000 requests per minute (`max_requests_per_minute`).
+- A response whose upstream is silent for 15 minutes is cut; a WebSocket without traffic is closed after 5 minutes.
+- `check` warns about agents without `sources` and about narrower rules that restrict nothing. Run it before the restart.
 
 ## License
 [AGPL-3.0-or-later](LICENSE)

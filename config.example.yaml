@@ -29,6 +29,8 @@ log:
   level: info                     # error | warn | info | debug (access/security stay on)
   format: json                    # json | text
 
+# One agent per zone: agents that must not act for each other. Each zone has a network of its
+# own (deploy/compose.example.yaml), and sources binds the token to the address there.
 agents:
   personal:
     token_sha256: "<sha256 of the agent token>"
@@ -37,7 +39,7 @@ agents:
     max_requests_per_minute: 600  # this many at once, refilled evenly (default 6000)
   work:
     token_sha256: "<sha256 of the agent token>"
-    sources: [10.89.1.11]
+    sources: [10.89.2.10]         # another network
     max_concurrent_requests: 16
     max_requests_per_minute: 300
 
@@ -148,6 +150,13 @@ services:
     methods: [POST]
     paths: ["/v1beta/models/*"]   # models/<model>:generateContent is one segment
 
+  # ── Forges ───────────────────────────────────────────────────────────────
+  # Reads are listed like writes. A rule for a whole API ("GET /api/v1/", "GET /") reads
+  # whatever the token can read, and a forge hands out more than code there: the files and
+  # archives of every repository (git.repos limits nothing then), CI variables and job logs,
+  # webhook settings, the secrets its secret scanner found. So give the agent a token with
+  # the least rights, and list the paths it needs (README, "Around the proxy").
+
   # ── Self-hosted Gitea on an internal address ─────────────────────────────
   - name: gitea
     agents: [personal]
@@ -160,7 +169,16 @@ services:
     rules:
       - name: api-read
         methods: [GET]
-        paths: [/api/v1/]
+        paths:
+          - /api/v1/repos/example-org/*             # the repository itself
+          - /api/v1/repos/example-org/*/issues
+          - /api/v1/repos/example-org/*/issues/     # one issue, its comments and labels
+          - /api/v1/repos/example-org/*/pulls
+          - /api/v1/repos/example-org/*/pulls/      # one pull request, its files and reviews
+          - /api/v1/repos/example-org/*/branches
+          - /api/v1/repos/example-org/*/commits/    # status of a commit
+          - /api/v1/repos/example-org/*/labels
+          - /api/v1/repos/example-org/*/milestones
 
       - name: api-issues
         methods: [POST, PATCH]
@@ -189,7 +207,16 @@ services:
           - header: Authorization
             value: "Bearer {secret}"
         methods: [GET]
-        paths: [/]
+        paths:
+          - /repos/example-org/*
+          - /repos/example-org/*/issues
+          - /repos/example-org/*/issues/
+          - /repos/example-org/*/pulls
+          - /repos/example-org/*/pulls/
+          - /repos/example-org/*/branches
+          - /repos/example-org/*/commits/           # status and checks of a commit
+          - /repos/example-org/*/labels
+          - /repos/example-org/*/milestones
 
       - name: api-write
         target: https://api.github.com:443
@@ -226,12 +253,24 @@ services:
     target: https://gitlab.com:443
     secret: /run/secrets/gitlab
     rules:
+      # The API names a project by number or by its path with an encoded slash, so "*"
+      # stands for any project the token can read: limit that with the token (a project or
+      # group access token). One project alone: /api/v4/projects/example-group%2Ftool/issues.
       - name: api-read
         inject:
           - header: PRIVATE-TOKEN
             value: "{secret}"
         methods: [GET]
-        paths: [/api/v4/]
+        allow_encoded_slash: true   # projects/example-group%2Ftool
+        paths:
+          - /api/v4/projects/*
+          - /api/v4/projects/*/issues
+          - /api/v4/projects/*/issues/
+          - /api/v4/projects/*/merge_requests
+          - /api/v4/projects/*/merge_requests/
+          - /api/v4/projects/*/pipelines
+          - /api/v4/projects/*/pipelines/*          # one pipeline, not its variables
+          - /api/v4/projects/*/pipelines/*/jobs     # the jobs, not their logs and artifacts
 
       - name: git
         inject:
@@ -252,7 +291,9 @@ services:
     rules:
       - name: api-read
         methods: [GET]
-        paths: [/example-org/]      # organization is part of the path, not the host
+        paths:                      # organization and project are part of the path
+          - /example-org/example-project/_apis/git/   # repositories, pull requests
+          - /example-org/example-project/_apis/wit/   # work items
 
       - name: git
         git:

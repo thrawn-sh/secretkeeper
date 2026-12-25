@@ -1,14 +1,25 @@
-# Example: an agent that can only reach the outside world through secretkeeper.
+# Example: agents that can only reach the outside world through secretkeeper.
 #
-# The "agents" network is internal: containers in it have no route out.
-# secretkeeper is the only service in both networks, so egress is enforced by
-# the topology, without firewall rules. Run with podman compose (rootless).
+# Every zone (agents that must not act for each other, here "personal" and
+# "work") has a network of its own. These networks are internal: containers
+# in them have no route out. secretkeeper is the only service that is also
+# in a network with a way out, so egress is enforced by the topology, without
+# firewall rules. Run with podman compose (rootless).
 #
-#   secretkeeper token              # once per agent: token for the agent,
+# Why one network per zone: containers in one network reach each other
+# directly, and the proxy port is plain HTTP. Agents that share a network can
+# talk to each other past the proxy, and one that gets NET_RAW or NET_ADMIN
+# can read the tokens of the others off the network and take their addresses,
+# which is what agents.<name>.sources checks. So: a network per zone,
+# cap_drop: [ALL] for every agent, and sources for every agent.
+#
+#   secretkeeper token          # once per agent: token for the agent,
 #                               # token_sha256 for config.yaml
 #   mise run image              # reproducible image localhost/secretkeeper:dev
 #   mise run check-artifacts    # no personal data in it
-#   AGENT_TOKEN=skp_… podman compose -f deploy/compose.example.yaml up
+#   mise run check-isolation    # on this host: the agent has no other way out
+#   PERSONAL_AGENT_TOKEN=skp_… WORK_AGENT_TOKEN=skp_… \
+#     podman compose -f deploy/compose.example.yaml up
 
 services:
   secretkeeper:
@@ -31,9 +42,12 @@ services:
     secrets:
       - anthropic                 # /run/secrets/anthropic, referenced in config.yaml
       - gitea
+      - llm_gateway
     networks:
-      agents:
+      personal:
         ipv4_address: 10.89.1.2
+      work:
+        ipv4_address: 10.89.2.2
       egress: {}
     healthcheck:
       test: ["CMD", "/secretkeeper", "health"]
@@ -62,33 +76,61 @@ services:
     pids_limit: 128
     cpus: 1
 
-  agent:
+  # An agent container holds nothing but its agent token: no API key, no
+  # forge token, no login of the harness, no mounted home directory, no
+  # SSH agent and no container engine socket. Whatever is in there, the
+  # model can read and send (README, "Around the proxy").
+  agent-personal:
     image: localhost/agent:dev      # your agent image (pin by digest if pulled)
     init: true
+    # Not to be loosened: see "Why one network per zone" above.
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     environment:
       # Claude Code: the base URL points at the proxy; the "API key" is the
       # agent token, never the real key.
       ANTHROPIC_BASE_URL: http://secretkeeper:8080/https/api.anthropic.com/443
-      ANTHROPIC_API_KEY: ${AGENT_TOKEN}
+      ANTHROPIC_API_KEY: ${PERSONAL_AGENT_TOKEN}
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
       # Package managers and other tools without a base URL setting: CONNECT,
       # only with an egress allow list in config.yaml (without one, every
       # CONNECT is refused). See README, "Package managers".
-      # HTTPS_PROXY: http://agent:${AGENT_TOKEN}@secretkeeper:8080
+      # HTTPS_PROXY: http://agent:${PERSONAL_AGENT_TOKEN}@secretkeeper:8080
       # NO_PROXY: secretkeeper
     networks:
-      agents:
-        ipv4_address: 10.89.1.10  # matches agents.<name>.sources in config.yaml
+      personal:
+        ipv4_address: 10.89.1.10  # matches agents.personal.sources in config.yaml
     depends_on: [secretkeeper]
 
+  agent-work:
+    image: localhost/agent:dev
+    init: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      ANTHROPIC_BASE_URL: http://secretkeeper:8080/https/llm-gateway.example.com/443
+      ANTHROPIC_API_KEY: ${WORK_AGENT_TOKEN}
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+    networks:
+      work:
+        ipv4_address: 10.89.2.10  # matches agents.work.sources in config.yaml
+    depends_on: [secretkeeper]
+
+# Only secretkeeper may be in an agent network and in one with a way out.
+# A helper service next to the agents (a search service, an MCP server)
+# that has its own way out is a second exit that secretkeeper neither
+# checks nor logs.
 networks:
-  agents:
+  personal:
     internal: true
     ipam:
       config:
         - subnet: 10.89.1.0/24
+  work:
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.89.2.0/24
   egress: {}
 
 # Secret files are mounted as they are: make them readable for the
@@ -99,3 +141,5 @@ secrets:
     file: ./secrets/anthropic
   gitea:
     file: ./secrets/gitea
+  llm_gateway:
+    file: ./secrets/llm_gateway
