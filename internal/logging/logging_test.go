@@ -130,7 +130,7 @@ func TestSuppression(test *testing.T) {
 	logger := New(&buffer, Options{Now: func() time.Time { return now }})
 	logged := 0
 	for range 25 {
-		if logger.AllowDenial("a|h|no_rule", slog.String("agent", "a")) {
+		if logger.AllowDenial("a|h|no_rule", []slog.Attr{slog.String("agent", "a")}, slog.String("host", "h")) {
 			logged++
 		}
 	}
@@ -143,10 +143,10 @@ func TestSuppression(test *testing.T) {
 	now = now.Add(time.Minute)
 	logger.FlushSuppressed()
 	parsed := lines(test, &buffer)
-	if len(parsed) != 1 || parsed[0]["event"] != "security.deny_suppressed" || parsed[0]["suppressed"] != float64(15) || parsed[0]["agent"] != "a" {
+	if len(parsed) != 1 || parsed[0]["event"] != "security.deny_suppressed" || parsed[0]["suppressed"] != float64(15) || parsed[0]["agent"] != "a" || parsed[0]["host"] != "h" {
 		test.Fatalf("%v", parsed)
 	}
-	if !logger.AllowDenial("a|h|no_rule") {
+	if !logger.AllowDenial("a|h|no_rule", nil) {
 		test.Fatal("new window should allow")
 	}
 }
@@ -183,14 +183,14 @@ func TestConcurrentLinesStayWhole(test *testing.T) {
 }
 
 // An agent asking for ever new hosts does not grow the suppressor map:
-// beyond suppressKeys keys, new keys share one per attribute set.
+// beyond suppressKeys keys, new keys share one per group.
 func TestSuppressionKeyLimit(test *testing.T) {
 	var buffer bytes.Buffer
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	logger := New(&buffer, Options{Now: func() time.Time { return now }})
 	logged := 0
 	for index := range suppressKeys + 500 {
-		if logger.AllowDenial(fmt.Sprintf("a|host-%d|no_rule", index), slog.String("agent", "a"), slog.String("reason", "no_rule")) {
+		if logger.AllowDenial(fmt.Sprintf("a|host-%d|no_rule", index), []slog.Attr{slog.String("agent", "a"), slog.String("reason", "no_rule")}, slog.String("host", fmt.Sprintf("host-%d", index))) {
 			logged++
 		}
 	}
@@ -201,13 +201,14 @@ func TestSuppressionKeyLimit(test *testing.T) {
 		test.Fatalf("map size %d", size)
 	}
 	// Another agent still gets its own lines.
-	if !logger.AllowDenial("b|host-x|no_rule", slog.String("agent", "b"), slog.String("reason", "no_rule")) {
+	if !logger.AllowDenial("b|host-x|no_rule", []slog.Attr{slog.String("agent", "b"), slog.String("reason", "no_rule")}, slog.String("host", "host-x")) {
 		test.Fatal("other agent suppressed")
 	}
 	now = now.Add(time.Minute)
 	logger.FlushSuppressed()
 	parsed := lines(test, &buffer)
-	if len(parsed) != 1 || parsed[0]["suppressed"] != float64(500-suppressLimit) || parsed[0]["agent"] != "a" {
+	// The summary of the shared key names the group, not one of its hosts.
+	if len(parsed) != 1 || parsed[0]["suppressed"] != float64(500-suppressLimit) || parsed[0]["agent"] != "a" || parsed[0]["many_keys"] != true || parsed[0]["host"] != nil {
 		test.Fatalf("%v", parsed)
 	}
 }

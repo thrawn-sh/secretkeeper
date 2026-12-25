@@ -129,6 +129,12 @@ func (server *Server) serveConnect(responseWriter http.ResponseWriter, request *
 		server.logDenial(details, http.StatusOK, "security.egress_denied", reason, detail, attributes...)
 		return
 	}
+	// A tunnel can stay open for hours and its access line is written when
+	// it closes. This line records it while it is open; without it, no
+	// tunnel (fail-closed).
+	if server.logger.Log(logging.Access, slog.LevelInfo, "access.tunnel_opened", "tunnel open", details.attributes()...) != nil {
+		return
+	}
 	if _, writeError := upstream.Write(consumed); writeError != nil {
 		return
 	}

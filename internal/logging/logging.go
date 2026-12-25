@@ -266,11 +266,11 @@ func NewRequestID() string {
 	return hex.EncodeToString(random[:])
 }
 
-// Lines with the same key (agent, target, reason) beyond suppressLimit per
-// suppressWindow are summarized as security.deny_suppressed.
-// Beyond suppressKeys distinct keys in a window, new keys share one key
-// per attribute set (agent, reason): an agent asking for random hosts
-// neither grows the map nor floods the log.
+// Lines with the same key (agent, target, reason, area of the path) beyond
+// suppressLimit per suppressWindow are summarized as
+// security.deny_suppressed. Beyond suppressKeys distinct keys in a window,
+// new keys are counted per group (agent, reason): an agent asking for
+// random hosts or paths neither grows the map nor floods the log.
 const (
 	suppressLimit  = 10
 	suppressWindow = time.Minute
@@ -289,9 +289,11 @@ type suppressorEntry struct {
 	attributes []slog.Attr
 }
 
-// AllowDenial counts a denial and reports whether to log it. attributes
-// describe the key and are used in the summary line.
-func (logger *Logger) AllowDenial(key string, attributes ...slog.Attr) bool {
+// AllowDenial counts a denial and reports whether to log it. group names
+// the coarse class of the key (agent, reason), detail the key itself
+// (host, area of the path); both appear in the summary line. Too many
+// distinct keys in one window are counted per group, without the detail.
+func (logger *Logger) AllowDenial(key string, group []slog.Attr, detail ...slog.Attr) bool {
 	logger.suppressor.mutex.Lock()
 	now := logger.now()
 	var finished map[string]*suppressorEntry
@@ -299,18 +301,20 @@ func (logger *Logger) AllowDenial(key string, attributes ...slog.Attr) bool {
 		finished, logger.suppressor.counts, logger.suppressor.start = logger.suppressor.counts, map[string]*suppressorEntry{}, now
 	}
 	entry := logger.suppressor.counts[key]
-	if entry == nil && len(logger.suppressor.counts) >= suppressKeys {
-		var overflowKey strings.Builder
-		overflowKey.WriteString("\x00overflow")
-		for _, attribute := range attributes {
-			overflowKey.WriteString("|" + attribute.String())
-		}
-		key = overflowKey.String()
-		entry = logger.suppressor.counts[key]
-	}
 	if entry == nil {
-		entry = &suppressorEntry{attributes: attributes}
-		logger.suppressor.counts[key] = entry
+		attributes := append(slices.Clone(group), detail...)
+		if len(logger.suppressor.counts) >= suppressKeys {
+			var overflowKey strings.Builder
+			overflowKey.WriteString("\x00overflow")
+			for _, attribute := range group {
+				overflowKey.WriteString("|" + attribute.String())
+			}
+			key, attributes = overflowKey.String(), append(slices.Clone(group), slog.Bool("many_keys", true))
+		}
+		if entry = logger.suppressor.counts[key]; entry == nil {
+			entry = &suppressorEntry{attributes: attributes}
+			logger.suppressor.counts[key] = entry
+		}
 	}
 	entry.count++
 	allow := entry.count <= suppressLimit

@@ -243,10 +243,10 @@ const (
 func reportRefused(logger *logging.Logger, registry *metrics.Registry, listener string, limit int) func(netip.Addr) {
 	return func(source netip.Addr) {
 		registry.Increment("secretkeeper_connections_refused_total", "listener", listener)
-		attributes := []slog.Attr{slog.String("reason", "connection_limit"), slog.String("listener", listener), slog.String("source", source.String())}
-		if logger.AllowDenial("connections|"+listener+"|"+source.String(), attributes...) {
+		group := []slog.Attr{slog.String("reason", "connection_limit"), slog.String("listener", listener)}
+		if logger.AllowDenial("connections|"+listener+"|"+source.String(), group, slog.String("source", source.String())) {
 			_ = logger.Log(logging.Security, slog.LevelWarn, "security.connection_limit", "connection reset: too many from this source address",
-				append(attributes, slog.Int("limit", limit))...)
+				append(group, slog.String("source", source.String()), slog.Int("limit", limit))...)
 		}
 	}
 }
@@ -314,7 +314,7 @@ func healthHandler(logger *logging.Logger, metricsRegistry *metrics.Registry, li
 	serveMux.HandleFunc("GET /metrics", func(responseWriter http.ResponseWriter, request *http.Request) {
 		if reason := metricsDenial(request, listen); reason != "" {
 			key := "metrics|" + remoteAddress(request) + "|" + reason
-			if logger.AllowDenial(key, slog.String("reason", reason)) {
+			if logger.AllowDenial(key, []slog.Attr{slog.String("reason", reason)}, slog.String("source", remoteAddress(request))) {
 				_ = logger.Log(logging.Security, slog.LevelWarn, "security.metrics_denied", "metrics refused",
 					slog.String("source", remoteAddress(request)), slog.String("reason", reason))
 			}

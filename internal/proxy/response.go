@@ -28,6 +28,9 @@ import (
 
 var errorUnsupportedEncoding = errors.New("unsupported content encoding")
 
+// errorLogUnavailable ends a request whose audit line could not be written.
+var errorLogUnavailable = errors.New("log unavailable")
+
 // modifyResponse rewrites redirect headers into proxy form and masks
 // secret values in headers and text bodies.
 func (server *Server) modifyResponse(response *http.Response, state *configurationState, runtime *ruleRuntime, rule *config.Rule, details *requestDetails) error {
@@ -36,8 +39,15 @@ func (server *Server) modifyResponse(response *http.Response, state *configurati
 	// clears the writer's headers after a 1xx, so the id is set again.
 	response.Header.Del(RequestIDHeader)
 	details.responseRecorder.Header().Set(RequestIDHeader, details.requestID)
-	if response.StatusCode == http.StatusSwitchingProtocols && details.responseRecorder.status == 0 {
-		details.responseRecorder.status = http.StatusSwitchingProtocols // ReverseProxy writes the 101 on the hijacked connection
+	if response.StatusCode == http.StatusSwitchingProtocols {
+		if details.responseRecorder.status == 0 {
+			details.responseRecorder.status = http.StatusSwitchingProtocols // ReverseProxy writes the 101 on the hijacked connection
+		}
+		// Like a tunnel, a WebSocket is recorded while it is open; its
+		// access line follows when it closes.
+		if server.logger.Log(logging.Access, slog.LevelInfo, "access.websocket_opened", "WebSocket open", details.attributes()...) != nil {
+			return errorLogUnavailable
+		}
 	}
 	runtime.credentials.dropSetCookie(response.Header)
 	for _, headerName := range []string{"Location", "Content-Location"} {
@@ -331,6 +341,11 @@ func (server *Server) upstreamError(responseWriter http.ResponseWriter, details 
 	var ssrfError *SSRFError
 	if errors.As(failure, &ssrfError) {
 		server.deny(responseWriter, details, http.StatusForbidden, "security.ssrf_blocked", "ssrf_blocked", "target resolves to an address that is not allowed")
+		return
+	}
+	if errors.Is(failure, errorLogUnavailable) {
+		// Fail-closed; a line about it could not be written either.
+		writeErrorResponse(responseWriter, http.StatusServiceUnavailable, "log_unavailable", publicMessage(http.StatusServiceUnavailable))
 		return
 	}
 	status, event, reason := http.StatusBadGateway, "upstream.failed", "connect_failed"

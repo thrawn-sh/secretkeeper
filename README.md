@@ -187,7 +187,7 @@ Package managers go through `CONNECT` with an egress allow list. The proxy URL f
 **Private registries** (with a token): add them as a service with the token injected and point the tool at the proxy URL form. The token stays in secretkeeper, but the tool writes the proxy URL into its lockfile, see above.
 
 ## Logging
-One JSON line per event on stdout (`LOG_FORMAT=text` for development). Every line has `time`, `level`, `class`, `event`, `msg`; request lines add `request_id` (also returned to the agent as `X-Secretkeeper-Request-Id`), `agent`, `rule`, `method`, `scheme`, `host`, `port`, `path`, `query_keys` (keys only), `status`, `bytes_in`, `bytes_out`, `duration_ms`, `upstream_ms`. Header values, bodies and query values are never logged, at any level.
+One JSON line per event on stdout (`LOG_FORMAT=text` for development). Every line has `time`, `level`, `class`, `event`, `msg`; request lines add `request_id` (also returned to the agent as `X-Secretkeeper-Request-Id`), `source` (the address the request came from), `agent`, `rule`, `method`, `scheme`, `host`, `port`, `path`, `query_keys` (keys only), `status`, `bytes_in`, `bytes_out`, `duration_ms`, `upstream_ms`. Header values, bodies and query values are never logged, at any level.
 
 | Class | Content | Default |
 |---|---|---|
@@ -197,13 +197,14 @@ One JSON line per event on stdout (`LOG_FORMAT=text` for development). Every lin
 | `config` | load, warnings | info |
 | `lifecycle` | start, stop | info |
 
-`LOG_LEVEL` (or `log.level`) sets the global level, `LOG_LEVEL_<CLASS>` one class. `access` and `security` are the audit trail and cannot be raised above their default. Repeated identical denials (same agent, target and reason) and repeated `security.credential_dropped` lines (same agent and rule) are summarized after 10 per minute as `security.deny_suppressed`.
+`LOG_LEVEL` (or `log.level`) sets the global level, `LOG_LEVEL_<CLASS>` one class. `access` and `security` are the audit trail and cannot be raised above their default. Repeated denials are summarized after 10 per minute as `security.deny_suppressed`. Denials count together when the agent, the target, the reason and the area of the path (its first two segments) are the same, so an agent that tries one path after another leaves lines for each area; before an agent is known, the source address takes its place. The summary names what it counts (`agent` or `source`, `host`, `port`, `path_area`, `suppressed`). Repeated `security.credential_dropped` lines are summarized per agent and rule. More than 1000 different keys in a minute are counted per agent and reason (`many_keys`).
 
 | Event | Class | Meaning |
 |---|---|---|
 | `access.forwarded` | access | request forwarded, status from upstream |
 | `access.denied` | access | request denied (details in the `security` line with the same `request_id`) |
 | `access.tunneled` | access | `CONNECT` tunnel closed |
+| `access.tunnel_opened` / `access.websocket_opened` | access | a tunnel or WebSocket is open: these can last for hours, and the line above with the same `request_id` is only written when they close. Without this line, no tunnel and no WebSocket (fail-closed) |
 | `security.auth_missing` / `auth_invalid` / `source_mismatch` | security | no token, unknown token, token from a wrong source address |
 | `security.limit_exceeded` | security | the agent has `max_concurrent_requests` requests open (`limit` is logged) |
 | `security.connection_limit` | security | a connection was reset because its source address holds its share already (`listener`: `proxy` or `health`, `source`, `limit`) |

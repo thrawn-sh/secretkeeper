@@ -120,6 +120,7 @@ func New(logger *logging.Logger, registry *metrics.Registry, configuration *conf
 type requestDetails struct {
 	requestID            string
 	start                time.Time
+	source               string // address the request came from
 	agent                string
 	rule                 string
 	method               string
@@ -133,6 +134,9 @@ type requestDetails struct {
 
 func (details *requestDetails) attributes() []slog.Attr {
 	attributes := []slog.Attr{slog.String("request_id", details.requestID), slog.String("method", details.method)}
+	if details.source != "" {
+		attributes = append(attributes, slog.String("source", details.source))
+	}
 	if details.agent != "" {
 		attributes = append(attributes, slog.String("agent", details.agent))
 	}
@@ -156,6 +160,52 @@ func (details *requestDetails) attributes() []slog.Attr {
 	return attributes
 }
 
+// maximumPathArea bounds the path area in keys and summary lines.
+const maximumPathArea = 64
+
+// pathArea is the part of the path that repeated denials are grouped by:
+// its first two segments, or the matched pattern where the rule logs only
+// that (log_path: prefix).
+func (details *requestDetails) pathArea() string {
+	switch {
+	case details.logPath != "":
+		return details.logPath
+	case details.requestTarget.Path == "":
+		return ""
+	}
+	segments := details.requestTarget.Segments
+	area := "/" + strings.Join(segments[:min(len(segments), 2)], "/")
+	return area[:min(len(area), maximumPathArea)]
+}
+
+// denialGroup describes a denial for the summary of repeated ones: the
+// key they are counted by, the coarse group (agent, reason) and the detail
+// of the key. Denials count together when the agent (or, while none is
+// known, the source address), the target, the reason and the area of the
+// path are the same. So an agent that tries one path after another leaves
+// lines for each area, not ten lines for the whole host.
+func (details *requestDetails) denialGroup(reason string) (key string, group, detail []slog.Attr) {
+	group = []slog.Attr{slog.String("reason", reason)}
+	key = details.agent
+	if details.agent != "" {
+		group = append(group, slog.String("agent", details.agent))
+	} else {
+		// Agent names have no space: no clash with one.
+		key = "source " + details.source
+		detail = append(detail, slog.String("source", details.source))
+	}
+	key += "|" + reason
+	if details.requestTarget.Host != "" {
+		area := details.pathArea()
+		key += "|" + details.requestTarget.Authority() + "|" + area
+		detail = append(detail, slog.String("host", details.requestTarget.Host), slog.Int("port", details.requestTarget.Port))
+		if area != "" {
+			detail = append(detail, slog.String("path_area", area))
+		}
+	}
+	return key, group, detail
+}
+
 // ServeHTTP implements http.Handler.
 func (server *Server) ServeHTTP(responseWriter http.ResponseWriter, request *http.Request) {
 	server.connections.handlers.Add(1)
@@ -166,6 +216,10 @@ func (server *Server) ServeHTTP(responseWriter http.ResponseWriter, request *htt
 	request.Body = details.requestBody
 	responseWriter = details.responseRecorder
 	responseWriter.Header().Set(RequestIDHeader, details.requestID)
+	source, validSource := SourceAddress(request.RemoteAddr)
+	if validSource {
+		details.source = source.String()
+	}
 
 	state := server.state
 	if !server.logger.Healthy() {
@@ -188,7 +242,7 @@ func (server *Server) ServeHTTP(responseWriter http.ResponseWriter, request *htt
 		return
 	}
 	details.agent = identity.Agent.Name
-	if source, valid := SourceAddress(request.RemoteAddr); !valid || !identity.Agent.AllowsSource(source) {
+	if !validSource || !identity.Agent.AllowsSource(source) {
 		server.deny(responseWriter, details, http.StatusProxyAuthRequired, "security.source_mismatch", "source_mismatch", "token used from a source address that is not allowed")
 		return
 	}
@@ -328,8 +382,7 @@ func (server *Server) deny(responseWriter http.ResponseWriter, details *requestD
 func (server *Server) logDenial(details *requestDetails, status int, event, reason, detail string, extra ...slog.Attr) (int, string) {
 	details.denied = true
 	server.metrics.Increment("secretkeeper_denied_total", "reason", reason)
-	key := details.agent + "|" + details.requestTarget.Authority() + "|" + reason
-	if server.logger.AllowDenial(key, slog.String("agent", details.agent), slog.String("reason", reason)) {
+	if key, group, keyDetail := details.denialGroup(reason); server.logger.AllowDenial(key, group, keyDetail...) {
 		attributes := append(details.attributes(), slog.String("reason", reason), slog.String("detail", detail))
 		attributes = append(attributes, extra...)
 		logError := server.logger.Log(logging.Security, slog.LevelWarn, event, detail, attributes...)
@@ -353,7 +406,8 @@ const maximumReportedNames = 10
 // summarized like denials.
 func (server *Server) reportDroppedCredentials(details *requestDetails, names []string) error {
 	server.metrics.Increment("secretkeeper_credentials_dropped_total", "agent", details.agent, "rule", details.rule)
-	if !server.logger.AllowDenial(details.agent+"|"+details.rule+"|credential_dropped", slog.String("agent", details.agent), slog.String("rule", details.rule), slog.String("reason", "credential_dropped")) {
+	group := []slog.Attr{slog.String("reason", "credential_dropped"), slog.String("agent", details.agent)}
+	if !server.logger.AllowDenial(details.agent+"|"+details.rule+"|credential_dropped", group, slog.String("rule", details.rule)) {
 		return nil
 	}
 	attributes := append(details.attributes(), slog.Any("names", names[:min(len(names), maximumReportedNames)]), slog.Int("count", len(names)))
