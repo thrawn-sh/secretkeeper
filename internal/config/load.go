@@ -939,6 +939,23 @@ func (loader *loader) compileGrants(where string, common *rawCommon, rule *Rule)
 				git.PushReferences = append(git.PushReferences, reference)
 			}
 		}
+		if common.Git.PushOptions != nil {
+			for _, option := range *common.Git.PushOptions {
+				switch {
+				case option == "" || hasControlCharacter(option):
+					loader.addProblem(where, "git.push_options %q: empty or with control characters", option)
+				case strings.Contains(strings.TrimSuffix(option, "*"), "*"):
+					loader.addProblem(where, "git.push_options %q: \"*\" only at the end, for any rest", option)
+				case slices.Contains(git.PushOptions, option):
+					loader.addProblem(where, "git.push_options %q: listed twice", option)
+				default:
+					git.PushOptions = append(git.PushOptions, option)
+				}
+			}
+			if len(git.PushOptions) > 0 && len(git.PushReferences) == 0 {
+				loader.addProblem(where, "git.push_options without push_refs: the rule allows no push")
+			}
+		}
 		if !git.Fetch && len(git.PushReferences) == 0 {
 			loader.addProblem(where, "git grants nothing: set fetch: true or push_refs")
 		}

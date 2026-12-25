@@ -121,10 +121,22 @@ type RefUpdate struct {
 	OldObjectID, NewObjectID, Reference string
 }
 
-// Delete reports whether the update deletes the ref.
-func (update RefUpdate) Delete() bool { return strings.Trim(update.NewObjectID, "0") == "" }
+// Push is the start of a receive-pack request body: everything a push asks
+// for before the pack data.
+type Push struct {
+	// Updates are the ref update commands.
+	Updates []RefUpdate
+	// Options are the push options (git push -o). They follow the commands
+	// when the client announces the push-options capability, and forges act
+	// on them: GitLab creates and merges merge requests and sets CI
+	// variables from push options.
+	Options []string
+	// Consumed holds the bytes read; they must be sent on before the rest
+	// of the body.
+	Consumed []byte
+}
 
-// MaxCommands limits the bytes read for the command list of a push.
+// MaxCommands limits the bytes read for the commands and options of a push.
 const MaxCommands = 1 << 20
 
 // Errors of ReadCommands.
@@ -134,63 +146,113 @@ var (
 	ErrorUnsupported = errors.New("unsupported push (push certificate)")
 )
 
-// ReadCommands reads the ref update commands at the start of a
-// receive-pack request body up to the first flush packet. It returns the
-// updates and the bytes it consumed, which must be sent on before the rest
-// of the body.
-func ReadCommands(body io.Reader) ([]RefUpdate, []byte, error) {
+// pushOptionsCapability is the capability a client sends when a list of
+// push options follows the commands.
+const pushOptionsCapability = "push-options"
+
+// ReadCommands reads the start of a receive-pack request body: the ref
+// update commands up to the first flush packet and, when the client
+// announces push options, the options up to the second.
+//
+// It reads what git's receive-pack reads, and refuses what git would read
+// differently from the text checked here: git takes capabilities from any
+// line with a NUL and cuts every line there.
+func ReadCommands(body io.Reader) (Push, error) {
 	var consumed bytes.Buffer
 	// No buffering: every byte read is in consumed, nothing is read ahead.
 	reader := io.TeeReader(io.LimitReader(body, MaxCommands+1), &consumed)
-	var updates []RefUpdate
-	first := true
+	var push Push
+	capabilities, beforeFirstCommand := "", true
 	for {
-		var lengthHeader [4]byte
-		if _, readError := io.ReadFull(reader, lengthHeader[:]); readError != nil {
-			return nil, nil, ErrorMalformed
+		line, flush, readError := readPacket(reader, &consumed)
+		if readError != nil {
+			return Push{}, readError
 		}
-		length, parseError := strconv.ParseUint(string(lengthHeader[:]), 16, 16)
-		if parseError != nil {
-			return nil, nil, ErrorMalformed
-		}
-		if length == 0 { // flush
+		if flush {
 			break
 		}
-		if length < 4 {
-			return nil, nil, ErrorMalformed
-		}
-		line := make([]byte, length-4)
-		if _, readError := io.ReadFull(reader, line); readError != nil {
-			if consumed.Len() > MaxCommands {
-				return nil, nil, ErrorTooLarge
-			}
-			return nil, nil, ErrorMalformed
-		}
-		if consumed.Len() > MaxCommands {
-			return nil, nil, ErrorTooLarge
-		}
 		text := strings.TrimSuffix(string(line), "\n")
-		if first {
-			text, _, _ = strings.Cut(text, "\x00") // capabilities
-			first = false
+		if strings.HasPrefix(text, "shallow ") {
+			// Sent before the commands by a shallow clone; git reads no
+			// capabilities from these lines.
+			if strings.Contains(text, "\x00") {
+				return Push{}, fmt.Errorf("%w: NUL in shallow line", ErrorMalformed)
+			}
+			continue
+		}
+		if beforeFirstCommand {
+			text, capabilities, _ = strings.Cut(text, "\x00")
+			beforeFirstCommand = false
 		} else if strings.Contains(text, "\x00") {
 			// git cuts every line at a NUL; the ref name it uses would
 			// differ from the one checked here.
-			return nil, nil, fmt.Errorf("%w: NUL in command", ErrorMalformed)
+			return Push{}, fmt.Errorf("%w: NUL in command", ErrorMalformed)
 		}
 		if strings.HasPrefix(text, "push-cert") {
-			return nil, nil, ErrorUnsupported
-		}
-		if strings.HasPrefix(text, "shallow ") {
-			continue
+			return Push{}, ErrorUnsupported
 		}
 		update, commandError := parseCommand(text)
 		if commandError != nil {
-			return nil, nil, commandError
+			return Push{}, commandError
 		}
-		updates = append(updates, update)
+		push.Updates = append(push.Updates, update)
 	}
-	return updates, consumed.Bytes(), nil
+	// A superset of how git finds the capability: a client that only looks
+	// like it announces options gets its next packets read as options, and
+	// refused if they are not.
+	if strings.Contains(capabilities, pushOptionsCapability) {
+		for {
+			line, flush, readError := readPacket(reader, &consumed)
+			if readError != nil {
+				return Push{}, readError
+			}
+			if flush {
+				break
+			}
+			option := strings.TrimSuffix(string(line), "\n")
+			if strings.ContainsFunc(option, func(character rune) bool { return character < 0x20 || character == 0x7f }) {
+				// git cuts an option at a NUL, and its client sends no
+				// line breaks.
+				return Push{}, fmt.Errorf("%w: control character in push option", ErrorMalformed)
+			}
+			push.Options = append(push.Options, option)
+		}
+	}
+	push.Consumed = consumed.Bytes()
+	return push, nil
+}
+
+// readPacket reads one pkt-line; flush is set for the flush packet "0000".
+func readPacket(reader io.Reader, consumed *bytes.Buffer) (line []byte, flush bool, failure error) {
+	var lengthHeader [4]byte
+	if _, readError := io.ReadFull(reader, lengthHeader[:]); readError != nil {
+		return nil, false, tooLargeOr(consumed, ErrorMalformed)
+	}
+	length, parseError := strconv.ParseUint(string(lengthHeader[:]), 16, 16)
+	if parseError != nil {
+		return nil, false, ErrorMalformed
+	}
+	if length == 0 {
+		return nil, true, nil
+	}
+	if length < 4 {
+		return nil, false, ErrorMalformed
+	}
+	line = make([]byte, length-4)
+	if _, readError := io.ReadFull(reader, line); readError != nil {
+		return nil, false, tooLargeOr(consumed, ErrorMalformed)
+	}
+	if consumed.Len() > MaxCommands {
+		return nil, false, ErrorTooLarge
+	}
+	return line, false, nil
+}
+
+func tooLargeOr(consumed *bytes.Buffer, otherwise error) error {
+	if consumed.Len() > MaxCommands {
+		return ErrorTooLarge
+	}
+	return otherwise
 }
 
 func parseCommand(text string) (RefUpdate, error) {

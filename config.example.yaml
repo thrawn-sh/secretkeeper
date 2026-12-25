@@ -133,6 +133,9 @@ services:
           repos: [example-org/*]
           fetch: true
           push_refs: [refs/heads/agent/*]
+          # git push -o … is refused unless listed here ("*" at the end: any rest).
+          # Forges act on push options (merge requests, CI variables, visibility).
+          # push_options: ["topic=*"]
 
   # ── GitHub ───────────────────────────────────────────────────────────────
   - name: github

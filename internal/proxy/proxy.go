@@ -266,24 +266,44 @@ func (server *Server) ServeHTTP(responseWriter http.ResponseWriter, request *htt
 // checkPush reads the ref updates of a push and rejects refs the rule
 // does not allow. The body is restored for forwarding.
 func (server *Server) checkPush(responseWriter http.ResponseWriter, request *http.Request, match *config.Match, details *requestDetails) bool {
-	if contentEncoding := request.Header.Get("Content-Encoding"); contentEncoding != "" && contentEncoding != "identity" {
-		server.deny(responseWriter, details, http.StatusForbidden, "security.git_ref_denied", "push_encoded", "compressed push requests cannot be checked")
-		return false
+	// Every coding of every Content-Encoding line: an upstream that unpacks
+	// the body would read other commands than the ones checked here.
+	for _, contentEncoding := range request.Header.Values("Content-Encoding") {
+		for _, coding := range strings.Split(contentEncoding, ",") {
+			if coding = strings.TrimSpace(coding); coding != "" && !strings.EqualFold(coding, "identity") {
+				server.deny(responseWriter, details, http.StatusForbidden, "security.git_ref_denied", "push_encoded", "compressed push requests cannot be checked")
+				return false
+			}
+		}
 	}
-	updates, consumed, readError := gitproto.ReadCommands(request.Body)
+	push, readError := gitproto.ReadCommands(request.Body)
 	if readError != nil {
 		server.deny(responseWriter, details, http.StatusForbidden, "security.git_ref_denied", "push_unreadable", "push commands could not be read")
 		return false
 	}
-	for _, update := range updates {
+	for _, update := range push.Updates {
 		if !match.Rule.Git.AllowsReference(update.Reference) {
 			server.deny(responseWriter, details, http.StatusForbidden, "security.git_ref_denied", "ref_not_allowed", "push to a ref that is not allowed", slog.String("ref", update.Reference))
 			return false
 		}
 	}
-	request.Body = &joinedBody{Reader: io.MultiReader(bytes.NewReader(consumed), request.Body), closer: request.Body}
+	// Forges act on push options (merge requests, CI variables, repository
+	// settings), so the refs alone do not say what a push does.
+	for _, option := range push.Options {
+		if !match.Rule.Git.AllowsPushOption(option) {
+			name, _, _ := strings.Cut(option, "=")
+			server.deny(responseWriter, details, http.StatusForbidden, "security.git_ref_denied", "push_option_not_allowed", "push with an option the rule does not list",
+				slog.String("option", name[:min(len(name), maximumLoggedOption)]))
+			return false
+		}
+	}
+	request.Body = &joinedBody{Reader: io.MultiReader(bytes.NewReader(push.Consumed), request.Body), closer: request.Body}
 	return true
 }
+
+// maximumLoggedOption bounds the name of a refused push option in the log;
+// its value is not logged.
+const maximumLoggedOption = 100
 
 type joinedBody struct {
 	io.Reader

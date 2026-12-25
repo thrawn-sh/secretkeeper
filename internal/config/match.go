@@ -5,6 +5,7 @@ package config
 import (
 	"path"
 	"slices"
+	"strings"
 
 	"code.shadowhunt.de/open-source/secretkeeper/internal/gitproto"
 	"code.shadowhunt.de/open-source/secretkeeper/internal/target"
@@ -189,6 +190,16 @@ func comparePathSpecificity(first, second pathSpecificity) int {
 func (git *Git) AllowsReference(reference string) bool {
 	for _, pattern := range git.PushReferences {
 		if matches, _ := path.Match(pattern, reference); matches {
+			return true
+		}
+	}
+	return false
+}
+
+// AllowsPushOption reports whether a push may carry the option.
+func (git *Git) AllowsPushOption(option string) bool {
+	for _, pattern := range git.PushOptions {
+		if prefix, anyRest := strings.CutSuffix(pattern, "*"); anyRest && strings.HasPrefix(option, prefix) || pattern == option {
 			return true
 		}
 	}

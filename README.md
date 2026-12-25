@@ -74,7 +74,7 @@ Global: `version`, `listen`, `log`, `agents`, `egress`. Everything about a servi
 | `private_cidrs` | ✓ | ✓ | private target addresses that are allowed |
 | `ca_file` | ✓ | ✓ | PEM file with the CAs for this target instead of the system roots |
 | `methods`, `paths` | ✓¹ | ✓ | allowed methods (`["*"]` for all) and paths |
-| `git` | ✓¹ | ✓ | `repos`, `fetch`, `push_refs` |
+| `git` | ✓¹ | ✓ | `repos`, `fetch`, `push_refs`, `push_options` |
 | `rules` | ✓ | – | list of rules |
 | `rewrite_responses` | ✓ | ✓ | rewrite `Location`/`Link` into proxy form (default `true`) |
 | `log_path` | ✓ | ✓ | `full` (default) or `prefix`: log only the matched pattern |
@@ -112,6 +112,8 @@ Never into request bodies or websocket frames: on hosts where the agent writes c
 What the rule injects itself is not affected. `forward_credentials` lists what passes anyway: header names, `?name` for a query parameter, `Set-Cookie` for cookies of the upstream, for example `forward_credentials: [Cookie, Set-Cookie, "?key"]`. Each request with something dropped is logged as `security.credential_dropped` with the names, never the values. Rules without a secret forward everything. The request body is not inspected: an upstream that also reads credentials from form or JSON fields (GitLab accepts `private_token` there) still gets them.
 
 **git.** `GET …/info/refs?service=git-upload-pack` and `POST …/git-upload-pack` need `fetch: true`; pushes need a matching `push_refs` entry for every ref the push updates (read from the pkt-lines at the start of the body). Smart-HTTP requests are only ever allowed by `git` rules, never by a broad `methods`/`paths` rule. Force pushes are not detected; use branch protection on the forge for that.
+
+Push options (`git push -o …`) are refused unless the rule lists them in `push_options`: the exact text, or text ending in `*` for any rest, for example `push_options: [ci.skip, "topic=*"]`. Forges act on them, so the refs alone do not say what a push does: GitLab creates merge requests and sets them to merge, sets CI variables and skips its secret push protection from push options; Gitea changes the visibility of a repository. A push that cannot be read is refused as well: a compressed body (any `Content-Encoding` but `identity`), a push certificate, malformed commands.
 
 **Egress (fallback, off by default).** `CONNECT` tunnels without secrets for tools that only know `HTTPS_PROXY`. Without an `egress` block, or with `default: deny` (the default) and no `allow` list, every `CONNECT` is refused. A tunnel stays TLS end to end, so secretkeeper only sees and checks host and port: no path rules, no URL in the log, any data can leave to an allowed host, and an allowed host on a CDN can front for other sites on it (the HTTP `Host` inside TLS is not visible). Keep the allow list short, avoid big CDN domains, and prefer the proxy URL form wherever a client takes a base URL and writes no URLs into files (package managers are the exception, see "Package managers"). `default: allow` is an open door and warns at load. Patterns like `target` hosts, port 443 unless given (`example.com:8443`). Always denied: private addresses and hosts that have a service rule, which must use the proxy URL form. **The tunnel carries only TLS to the named host:** before a byte goes upstream, secretkeeper reads the client's first message (at most 10 s, 64 KiB). It must be a TLS ClientHello whose server name (SNI) is the `CONNECT` host; for an IP target the SNI is empty. Otherwise the tunnel is closed after the `200`: `not_tls` (SSH, plain HTTP, silence), `sni_mismatch` (domain fronting, a tunnel to one host used for another), `ech` (Encrypted ClientHello with an outer name that is not the host, which hides the real name). An ECH extension with the host as outer name (GREASE, or ECH whose public name is the host) passes. This checks the name the client asks for, not the data inside. A tunnel without traffic in either direction for 5 minutes is closed: it holds a slot of `max_concurrent_requests`.
 
@@ -204,7 +206,7 @@ One JSON line per event on stdout (`LOG_FORMAT=text` for development). Every lin
 | `security.ssrf_blocked` | security | target resolves to a private address without allowance |
 | `security.plain_with_secret` | security | secret over `http`/`ws` |
 | `security.upgrade_denied` | security | `Upgrade` other than `websocket` on a `ws`/`wss` target |
-| `security.git_ref_denied` | security | push to a ref that is not allowed (`ref` is logged) |
+| `security.git_ref_denied` | security | push refused: a ref that is not allowed (`reason: ref_not_allowed`, with `ref`), a push option the rule does not list (`push_option_not_allowed`, with the name as `option`), or a body that cannot be checked (`push_encoded`, `push_unreadable`) |
 | `security.credential_dropped` | security | the client sent credentials of its own to a rule that injects a secret; they were not forwarded (`names`, `count`) |
 | `security.egress_denied` | security | `CONNECT` denied (`bad_port`, `bad_host`, `not_allowed`, `service_host`, `private_target`) or tunnel closed after the ClientHello (`not_tls`, `sni_mismatch`, `ech`, with `server_name`) |
 | `security.metrics_denied` | security | `/metrics` refused (`no_metrics_token`, `missing_token`, `bad_token`, with `source`) |

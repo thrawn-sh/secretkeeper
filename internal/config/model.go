@@ -279,6 +279,10 @@ type Git struct {
 	Repositories   []RepoPattern
 	Fetch          bool
 	PushReferences []string // path.Match patterns
+	// PushOptions are the push options (git push -o) a push may carry: the
+	// exact text, or a text ending in "*" for any rest. Without an entry a
+	// push with options is refused.
+	PushOptions []string
 }
 
 // RepoPattern is a repository pattern ("org/*").

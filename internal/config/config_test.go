@@ -966,3 +966,33 @@ func TestForwardCredentials(test *testing.T) {
 		}
 	}
 }
+
+func TestPushOptions(test *testing.T) {
+	git := func(body string) string {
+		return "services:\n  - name: forge\n    agents: [personal]\n    target: https://git.example.com:443\n    git:\n      repos: [org/*]\n" + body
+	}
+	configuration := mustParse(test, git("      push_refs: [refs/heads/agent/*]\n      push_options: [ci.skip, \"topic=*\"]\n"))
+	rule := configuration.Rules[0].Git
+	for option, want := range map[string]bool{
+		"ci.skip": true, "topic=x": true, "topic=": true, "topic=a/b c": true,
+		"ci.skip=1": false, "ci": false, "topic": false, "merge_request.create": false, "": false, "xtopic=1": false,
+	} {
+		if got := rule.AllowsPushOption(option); got != want {
+			test.Errorf("AllowsPushOption(%q) = %v", option, got)
+		}
+	}
+	if withoutList := mustParse(test, git("      push_refs: [refs/heads/agent/*]\n")).Rules[0].Git; withoutList.AllowsPushOption("ci.skip") {
+		test.Error("option allowed without push_options")
+	}
+	for body, want := range map[string]string{
+		"      push_refs: [refs/heads/x]\n      push_options: [\"\"]\n":             "empty or with control characters",
+		"      push_refs: [refs/heads/x]\n      push_options: [\"a*b\"]\n":          "only at the end",
+		"      push_refs: [refs/heads/x]\n      push_options: [\"**\"]\n":           "only at the end",
+		"      push_refs: [refs/heads/x]\n      push_options: [ci.skip, ci.skip]\n": "listed twice",
+		"      fetch: true\n      push_options: [ci.skip]\n":                        "without push_refs",
+	} {
+		if got := parseErrorText(test, header+git(body)); !strings.Contains(got, want) {
+			test.Errorf("error does not contain %q:\n%s", want, got)
+		}
+	}
+}
