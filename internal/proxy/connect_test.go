@@ -625,3 +625,32 @@ func TestTunnelIdleTimeout(test *testing.T) {
 	}
 	waitFor(test, func() bool { return strings.Contains(idleHarness.logs.String(), `"event":"access.tunneled"`) })
 }
+
+// A host on the egress list of one agent is not open to the others.
+func TestEgressPerAgent(test *testing.T) {
+	upstream := newRecordingUpstream(test)
+	port := upstream.port()
+	testHarness := newHarness(test, fmt.Sprintf(`egress:
+  agents:
+    a:
+      allow: ["tunnel.test:%s"]
+    b:
+      allow: ["127.0.0.1:%s"]
+services:
+  - name: svc
+    agents: [a]
+    target: https://svc.example.com:443
+    inject: []
+    methods: [GET]
+    paths: [/]
+`, port, port), harnessOptions{egressPrivateCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}, egressHosts: testHostAddresses})
+	if _, _, status := openTunnel(test, testHarness, "tunnel.test:"+port); status != http.StatusOK {
+		test.Errorf("own list: status %d", status)
+	}
+	if _, _, status := openTunnel(test, testHarness, "127.0.0.1:"+port); status != http.StatusForbidden {
+		test.Errorf("list of another agent: status %d", status)
+	}
+	if !strings.Contains(testHarness.logs.String(), `"reason":"not_allowed"`) {
+		test.Errorf("denial not logged: %s", testHarness.logs.String())
+	}
+}

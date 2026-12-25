@@ -44,6 +44,7 @@ func TestSchemaMatchesLoader(test *testing.T) {
 		{"log", properties(topLevelProperties["log"].(map[string]any)), reflect.TypeFor[rawLog]()},
 		{"agent", agent, reflect.TypeFor[rawAgent]()},
 		{"egress", properties(topLevelProperties["egress"].(map[string]any)), reflect.TypeFor[rawEgress]()},
+		{"egress of an agent", properties(topLevelProperties["egress"].(map[string]any)["properties"].(map[string]any)["agents"].(map[string]any)["additionalProperties"].(map[string]any)), reflect.TypeFor[rawAgentEgress]()},
 		{"service", properties(definitions["service"].(map[string]any)), reflect.TypeFor[rawService]()},
 		{"rule", properties(definitions["rule"].(map[string]any)), reflect.TypeFor[rawCommon]()},
 		{"inject", properties(definitions["inject"].(map[string]any)), reflect.TypeFor[rawInject]()},

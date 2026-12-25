@@ -33,7 +33,8 @@ agents:
 # Pass-through WITHOUT secrets (CONNECT) for tools that use HTTPS_PROXY, mainly package
 # managers (README, "Package managers"). Off by default: without an egress block every
 # CONNECT is refused. A tunnel stays TLS end to end, so only host and port are visible and
-# checked: no paths, no URLs in the log, data can leave to any allowed host. Always denied,
+# checked: no paths, no URLs in the log, data can leave to any allowed host. allow is for
+# every agent; what one agent needs goes under agents.<name>.allow. Always denied,
 # whatever the lists say: private addresses and hosts that have a service rule below (the
 # GitHub hosts here, for example); loading warns about such entries.
 # To use it: uncomment the block, then delete every ecosystem your projects do not need.
@@ -73,6 +74,10 @@ agents:
 #    - pkg.go.dev
 #    - developer.mozilla.org
 #  deny: []                        # only used with default: allow
+#  agents:                         # lists for one agent only, in addition to the ones above
+#    work:
+#      allow:
+#        - artifacts.example.com
 
 # Each service is one self-contained block: target, secret, injection, rules.
 # Rules inherit agents, target(s), inject, private_cidrs, rewrite_responses, log_path,

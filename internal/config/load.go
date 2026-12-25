@@ -309,6 +309,33 @@ func (loader *loader) loadEgress(rawEgress *rawEgress) {
 	if !loader.configuration.Egress.DefaultAllow && len(rawEgress.Deny) > 0 {
 		loader.addWarning("egress.deny", "has no effect with default: deny")
 	}
+	// Lists of single agents: what one agent needs is not open to the others.
+	agentNames := make([]string, 0, len(rawEgress.Agents))
+	for agentName := range rawEgress.Agents {
+		agentNames = append(agentNames, agentName)
+	}
+	slices.Sort(agentNames)
+	for _, agentName := range agentNames {
+		where := "egress.agents." + agentName
+		if loader.configuration.agentsByName[agentName] == nil {
+			loader.addProblem(where, "unknown agent")
+			continue
+		}
+		own := rawEgress.Agents[agentName]
+		lists := AgentEgress{Allow: parseList(own.Allow, where+".allow"), Deny: parseList(own.Deny, where+".deny")}
+		switch {
+		case len(own.Allow) == 0 && len(own.Deny) == 0:
+			loader.addProblem(where, "needs allow or deny")
+		case !loader.configuration.Egress.DefaultAllow && len(own.Deny) > 0:
+			loader.addWarning(where+".deny", "has no effect with default: deny")
+		case loader.configuration.Egress.DefaultAllow && len(own.Allow) > 0:
+			loader.addWarning(where+".allow", "has no effect with default: allow")
+		}
+		if loader.configuration.Egress.Agents == nil {
+			loader.configuration.Egress.Agents = map[string]AgentEgress{}
+		}
+		loader.configuration.Egress.Agents[agentName] = lists
+	}
 	if loader.configuration.Egress.DefaultAllow {
 		loader.addWarning("egress.default", "allow lets the agent open TLS tunnels to any public host not denied; "+
 			"only host and port are visible (exfiltration, domain fronting). Prefer default: deny with an allow list")
@@ -1060,17 +1087,23 @@ func (loader *loader) checkConflicts() {
 // apply: CONNECT to a host with a service rule is always refused, so such
 // hosts only work through the proxy URL form. One warning per entry.
 func (loader *loader) checkEgressServiceHosts() {
-	for _, allowed := range loader.configuration.Egress.Allow {
-		for _, rule := range loader.configuration.Rules {
-			conflict := slices.IndexFunc(rule.Targets, func(ruleTarget Target) bool {
-				return allowed.Host.Covers(ruleTarget.Host) || ruleTarget.Host.Covers(allowed.Host)
-			})
-			if conflict >= 0 {
-				loader.addWarning("egress.allow", "%s: overlaps %s of rule %s; CONNECT to a host with a service rule is always refused, use the proxy URL form",
-					allowed.Host, rule.Targets[conflict].Host, rule.ID)
-				break
+	check := func(where string, list []HostPort) {
+		for _, allowed := range list {
+			for _, rule := range loader.configuration.Rules {
+				conflict := slices.IndexFunc(rule.Targets, func(ruleTarget Target) bool {
+					return allowed.Host.Covers(ruleTarget.Host) || ruleTarget.Host.Covers(allowed.Host)
+				})
+				if conflict >= 0 {
+					loader.addWarning(where, "%s: overlaps %s of rule %s; CONNECT to a host with a service rule is always refused, use the proxy URL form",
+						allowed.Host, rule.Targets[conflict].Host, rule.ID)
+					break
+				}
 			}
 		}
+	}
+	check("egress.allow", loader.configuration.Egress.Allow)
+	for _, agent := range loader.configuration.Agents {
+		check("egress.agents."+agent.Name+".allow", loader.configuration.Egress.Agents[agent.Name].Allow)
 	}
 }
 

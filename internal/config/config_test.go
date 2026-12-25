@@ -506,7 +506,7 @@ func TestEgress(test *testing.T) {
 		{"example.org", 443, false},
 	}
 	for _, testCase := range testCases {
-		if got := configuration.EgressAllowed(testCase.host, testCase.port); got != testCase.want {
+		if got := configuration.EgressAllowed("personal", testCase.host, testCase.port); got != testCase.want {
 			test.Errorf("%s:%d = %v", testCase.host, testCase.port, got)
 		}
 	}
@@ -514,7 +514,7 @@ func TestEgress(test *testing.T) {
 		test.Fatal("ServiceHost")
 	}
 	allow := mustParse(test, "egress: {default: allow, deny: [\"*.bad.example\"]}\n"+sample)
-	if allow.EgressAllowed("x.bad.example", 443) || !allow.EgressAllowed("good.example", 443) {
+	if allow.EgressAllowed("personal", "x.bad.example", 443) || !allow.EgressAllowed("personal", "good.example", 443) {
 		test.Fatal("default allow")
 	}
 }
@@ -681,12 +681,12 @@ func TestHostShadowing(test *testing.T) {
 func TestEgressDefaults(test *testing.T) {
 	// Without an egress block every CONNECT is refused.
 	none := mustParse(test, sample)
-	if none.EgressAllowed("docs.python.org", 443) || none.EgressAllowed("example.org", 443) {
+	if none.EgressAllowed("personal", "docs.python.org", 443) || none.EgressAllowed("personal", "example.org", 443) {
 		test.Error("CONNECT allowed without an egress block")
 	}
 	// An egress block without default denies everything not listed.
 	implicit := mustParse(test, "egress: {allow: [docs.python.org]}\n"+sample)
-	if !implicit.EgressAllowed("docs.python.org", 443) || implicit.EgressAllowed("example.org", 443) {
+	if !implicit.EgressAllowed("personal", "docs.python.org", 443) || implicit.EgressAllowed("personal", "example.org", 443) {
 		test.Error("default is not deny")
 	}
 	for _, configuration := range []*Config{none, implicit} {
@@ -696,7 +696,7 @@ func TestEgressDefaults(test *testing.T) {
 	}
 	// default: allow works, but warns.
 	open := mustParse(test, "egress: {default: allow}\n"+sample)
-	if !open.EgressAllowed("example.org", 443) {
+	if !open.EgressAllowed("personal", "example.org", 443) {
 		test.Error("default: allow not applied")
 	}
 	if !slices.ContainsFunc(open.Warnings, func(warning string) bool {
@@ -736,11 +736,11 @@ func TestExampleEgressBlock(test *testing.T) {
 		test.Fatal(loadError)
 	}
 	for _, host := range []string{"registry.npmjs.org", "files.pythonhosted.org", "proxy.golang.org", "static.crates.io", "repo.maven.apache.org", "rubygems.org", "repo.packagist.org", "api.nuget.org"} {
-		if !configuration.EgressAllowed(host, 443) || configuration.ServiceHost(host) {
+		if !configuration.EgressAllowed("personal", host, 443) || configuration.ServiceHost(host) {
 			test.Errorf("%s: not usable through CONNECT", host)
 		}
 	}
-	if configuration.EgressAllowed("example.org", 443) {
+	if configuration.EgressAllowed("personal", "example.org", 443) {
 		test.Error("example egress block allows unlisted hosts")
 	}
 	for _, warning := range configuration.Warnings {
@@ -812,7 +812,7 @@ func TestSchemeAndPortValidation(test *testing.T) {
 		parseErrorText(test, header+"egress:\n  allow: [\""+pattern+"\"]\n"+sample)
 	}
 	configuration := mustParse(test, "egress:\n  allow: [\"a.example.com:1\", \"b.example.com:65535\"]\n"+sample)
-	if !configuration.EgressAllowed("a.example.com", 1) || !configuration.EgressAllowed("b.example.com", 65535) || configuration.EgressAllowed("a.example.com", 443) {
+	if !configuration.EgressAllowed("personal", "a.example.com", 1) || !configuration.EgressAllowed("personal", "b.example.com", 65535) || configuration.EgressAllowed("personal", "a.example.com", 443) {
 		test.Fatal("explicit egress ports")
 	}
 }
@@ -992,6 +992,64 @@ func TestPushOptions(test *testing.T) {
 		"      fetch: true\n      push_options: [ci.skip]\n":                        "without push_refs",
 	} {
 		if got := parseErrorText(test, header+git(body)); !strings.Contains(got, want) {
+			test.Errorf("error does not contain %q:\n%s", want, got)
+		}
+	}
+}
+
+// What one agent needs through CONNECT is not open to every other agent.
+func TestEgressPerAgent(test *testing.T) {
+	configuration := mustParse(test, `egress:
+  allow: [pkg.go.dev]
+  agents:
+    personal:
+      allow: [registry.npmjs.org, "example.org:8443"]
+    work:
+      allow: [repo.maven.apache.org]
+`+sample)
+	for _, testCase := range []struct {
+		agent, host string
+		port        int
+		want        bool
+	}{
+		{"personal", "pkg.go.dev", 443, true},
+		{"work", "pkg.go.dev", 443, true},
+		{"personal", "registry.npmjs.org", 443, true},
+		{"work", "registry.npmjs.org", 443, false},
+		{"personal", "example.org", 8443, true},
+		{"personal", "example.org", 443, false},
+		{"work", "repo.maven.apache.org", 443, true},
+		{"personal", "repo.maven.apache.org", 443, false},
+		{"unknown", "registry.npmjs.org", 443, false},
+		{"", "pkg.go.dev", 443, true},
+	} {
+		if got := configuration.EgressAllowed(testCase.agent, testCase.host, testCase.port); got != testCase.want {
+			test.Errorf("%s to %s:%d = %v", testCase.agent, testCase.host, testCase.port, got)
+		}
+	}
+
+	// With default: allow, an agent's deny list adds to the shared one.
+	open := mustParse(test, "egress: {default: allow, deny: [bad.example], agents: {work: {deny: [\"*.internal.example\"]}}}\n"+sample)
+	if open.EgressAllowed("work", "x.internal.example", 443) || !open.EgressAllowed("personal", "x.internal.example", 443) ||
+		open.EgressAllowed("personal", "bad.example", 443) || !open.EgressAllowed("work", "good.example", 443) {
+		test.Error("deny lists with default: allow")
+	}
+
+	warnings := strings.Join(mustParse(test, "egress: {agents: {work: {allow: [git.example.com], deny: [x.example]}}}\n"+sample).Warnings, "\n")
+	for _, want := range []string{"egress.agents.work.allow: git.example.com: overlaps git.example.com of rule", "egress.agents.work.deny: has no effect with default: deny"} {
+		if !strings.Contains(warnings, want) {
+			test.Errorf("missing %q in:\n%s", want, warnings)
+		}
+	}
+	if warnings = strings.Join(mustParse(test, "egress: {default: allow, agents: {work: {allow: [x.example]}}}\n"+sample).Warnings, "\n"); !strings.Contains(warnings, "egress.agents.work.allow: has no effect with default: allow") {
+		test.Errorf("allow list with default: allow: %s", warnings)
+	}
+	for document, want := range map[string]string{
+		"egress: {agents: {nobody: {allow: [x.example]}}}\n": "egress.agents.nobody: unknown agent",
+		"egress: {agents: {work: {}}}\n":                     "egress.agents.work: needs allow or deny",
+		"egress: {agents: {work: {allow: [\"*.com\"]}}}\n":   "egress.agents.work.allow",
+	} {
+		if got := parseErrorText(test, header+document+sample); !strings.Contains(got, want) {
 			test.Errorf("error does not contain %q:\n%s", want, got)
 		}
 	}

@@ -44,9 +44,16 @@ type rawAgent struct {
 }
 
 type rawEgress struct {
-	Default string   `yaml:"default"`
-	Allow   []string `yaml:"allow"`
-	Deny    []string `yaml:"deny"`
+	Default string                    `yaml:"default"`
+	Allow   []string                  `yaml:"allow"`
+	Deny    []string                  `yaml:"deny"`
+	Agents  map[string]rawAgentEgress `yaml:"agents"`
+}
+
+// rawAgentEgress holds the egress lists of one agent.
+type rawAgentEgress struct {
+	Allow []string `yaml:"allow"`
+	Deny  []string `yaml:"deny"`
 }
 
 // rawCommon holds the fields shared by services and rules.

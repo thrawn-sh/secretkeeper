@@ -84,8 +84,18 @@ func (agent *Agent) AllowsSource(address netip.Addr) bool {
 // Egress holds the CONNECT pass-through policy.
 type Egress struct {
 	DefaultAllow bool
-	Allow        []HostPort
-	Deny         []HostPort
+	// Allow and Deny apply to every agent.
+	Allow []HostPort
+	Deny  []HostPort
+	// Agents holds the lists of single agents, which apply in addition to
+	// the shared ones (lookup only, never iterated).
+	Agents map[string]AgentEgress
+}
+
+// AgentEgress holds the egress lists of one agent.
+type AgentEgress struct {
+	Allow []HostPort
+	Deny  []HostPort
 }
 
 // HostPort is a host pattern with a port.
@@ -330,9 +340,10 @@ func (configuration *Config) ServiceHost(host string) bool {
 	return false
 }
 
-// EgressAllowed applies the egress lists (not the service-host or SSRF
-// checks).
-func (configuration *Config) EgressAllowed(host string, port int) bool {
+// EgressAllowed applies the egress lists to a CONNECT of the agent (not the
+// service-host or SSRF checks): the lists for every agent and the agent's
+// own.
+func (configuration *Config) EgressAllowed(agent, host string, port int) bool {
 	matchesAny := func(list []HostPort) bool {
 		for _, hostPort := range list {
 			if hostPort.Port == port && hostPort.Host.Match(host) {
@@ -341,8 +352,9 @@ func (configuration *Config) EgressAllowed(host string, port int) bool {
 		}
 		return false
 	}
+	own := configuration.Egress.Agents[agent]
 	if configuration.Egress.DefaultAllow {
-		return !matchesAny(configuration.Egress.Deny)
+		return !matchesAny(configuration.Egress.Deny) && !matchesAny(own.Deny)
 	}
-	return matchesAny(configuration.Egress.Allow)
+	return matchesAny(configuration.Egress.Allow) || matchesAny(own.Allow)
 }
