@@ -16,7 +16,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -327,11 +326,7 @@ func (server *Server) rewriteURL(raw string, state *configurationState, runtime 
 			strip(parsed)
 			return parsed.String()
 		}
-		rawHost := parsed.Hostname()
-		if strings.Contains(rawHost, ":") {
-			rawHost = "[" + rawHost + "]"
-		}
-		normalizedHost, normalizeError := hostmatch.Normalize(rawHost)
+		normalizedHost, normalizeError := hostmatch.NormalizeHostname(parsed.Hostname())
 		if normalizeError != nil || parsed.User != nil {
 			strip(parsed)
 			return parsed.String()
@@ -341,8 +336,8 @@ func (server *Server) rewriteURL(raw string, state *configurationState, runtime 
 			linkPort = 80
 		}
 		if parsed.Port() != "" {
-			var portError error
-			if linkPort, portError = strconv.Atoi(parsed.Port()); portError != nil {
+			var validPort bool
+			if linkPort, validPort = target.ParsePort(parsed.Port()); !validPort {
 				strip(parsed)
 				return parsed.String()
 			}

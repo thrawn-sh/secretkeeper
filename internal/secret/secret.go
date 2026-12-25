@@ -72,7 +72,12 @@ func (secretValue *Value) Equal(other *Value) bool {
 	return secretValue.name == other.name && bytes.Equal(secretValue.value, other.value)
 }
 
-func (secretValue *Value) redacted() string { return "[REDACTED:" + secretValue.Name() + "]" }
+// Marker returns the text that stands for the secret with the given name
+// wherever its value would have been: in everything a Value prints, and in
+// responses and log lines where the value was found.
+func Marker(name string) string { return "[REDACTED:" + name + "]" }
+
+func (secretValue *Value) redacted() string { return Marker(secretValue.Name()) }
 
 // String implements fmt.Stringer.
 func (secretValue *Value) String() string { return secretValue.redacted() }

@@ -8,6 +8,7 @@
 package target
 
 import (
+	"iter"
 	"net/url"
 	"slices"
 	"strconv"
@@ -92,7 +93,7 @@ func Parse(requestURI string) (Target, error) {
 		return Target{}, fail(ReasonForm)
 	}
 	rawPathWithTarget, query, _ := strings.Cut(requestURI, "?")
-	if hasControl(query) {
+	if HasControlCharacter(query) {
 		return Target{}, fail(ReasonControl)
 	}
 	parts := strings.SplitN(rawPathWithTarget[1:], "/", 4)
@@ -123,7 +124,7 @@ func Parse(requestURI string) (Target, error) {
 	}
 	requestTarget.Host = normalizedHost
 
-	port, valid := parsePort(parts[2])
+	port, valid := ParsePort(parts[2])
 	if !valid {
 		return Target{}, fail(ReasonPort)
 	}
@@ -146,8 +147,9 @@ func Parse(requestURI string) (Target, error) {
 	return requestTarget, nil
 }
 
-// parsePort accepts 1-65535 without sign or leading zeros.
-func parsePort(text string) (int, bool) {
+// ParsePort parses a port: 1-65535 in decimal, without sign or leading
+// zeros. Every place that reads a port uses it, so a port has one spelling.
+func ParsePort(text string) (int, bool) {
 	if text == "" || len(text) > 5 || text[0] == '0' {
 		return 0, false
 	}
@@ -174,16 +176,15 @@ func (requestTarget *Target) decodePath() error {
 		if unescapeError != nil {
 			return fail(ReasonEscape)
 		}
-		if hasControl(segment) || hasControl(rawSegment) {
+		if HasControlCharacter(segment) || HasControlCharacter(rawSegment) {
 			return fail(ReasonControl)
 		}
-		isSeparator := func(character rune) bool { return character == '/' || character == '\\' }
-		for _, piece := range strings.FieldsFunc(segment, isSeparator) {
-			if isDotSegment(piece) {
+		for _, piece := range SplitSeparators(segment) {
+			if IsDotSegment(piece) {
 				return fail(ReasonDotSegment)
 			}
 		}
-		if isDotSegment(segment) {
+		if IsDotSegment(segment) {
 			return fail(ReasonDotSegment)
 		}
 		segments[index] = segment
@@ -196,7 +197,9 @@ func (requestTarget *Target) decodePath() error {
 	return nil
 }
 
-func hasControl(text string) bool {
+// HasControlCharacter reports whether text contains an ASCII control
+// character (below 0x20, or DEL).
+func HasControlCharacter(text string) bool {
 	for index := 0; index < len(text); index++ {
 		if text[index] < 0x20 || text[index] == 0x7f {
 			return true
@@ -205,22 +208,39 @@ func hasControl(text string) bool {
 	return false
 }
 
+// SplitSeparators splits a decoded segment at the slashes and backslashes
+// it contains: they were encoded in the request (%2F, %5C), and an upstream
+// that decodes the path before routing sees several segments.
+func SplitSeparators(segment string) []string {
+	return strings.FieldsFunc(segment, func(character rune) bool { return character == '/' || character == '\\' })
+}
+
+// QueryParts returns the parts of a raw query (what stands between "&")
+// in their order, each with its decoded key. A key that cannot be decoded
+// stands as it is written.
+func QueryParts(rawQuery string) iter.Seq2[string, string] {
+	return func(yield func(key, part string) bool) {
+		if rawQuery == "" {
+			return
+		}
+		for part := range strings.SplitSeq(rawQuery, "&") {
+			key, _, _ := strings.Cut(part, "=")
+			if decodedKey, unescapeError := url.QueryUnescape(key); unescapeError == nil {
+				key = decodedKey
+			}
+			if !yield(key, part) {
+				return
+			}
+		}
+	}
+}
+
 // QueryKeys returns the decoded, sorted, de-duplicated query keys.
 func QueryKeys(rawQuery string) []string {
-	if rawQuery == "" {
-		return nil
-	}
 	seen := map[string]bool{}
 	var keys []string
-	for _, keyValue := range strings.Split(rawQuery, "&") {
-		if keyValue == "" {
-			continue
-		}
-		key, _, _ := strings.Cut(keyValue, "=")
-		if decodedKey, unescapeError := url.QueryUnescape(key); unescapeError == nil {
-			key = decodedKey
-		}
-		if !seen[key] {
+	for key, part := range QueryParts(rawQuery) {
+		if part != "" && !seen[key] {
 			seen[key] = true
 			keys = append(keys, key)
 		}
@@ -229,10 +249,10 @@ func QueryKeys(rawQuery string) []string {
 	return keys
 }
 
-// isDotSegment reports "." and "..", also with path parameters: servers
+// IsDotSegment reports "." and "..", also with path parameters: servers
 // based on Tomcat remove ";…" from a segment before resolving dot
 // segments, so "..;x" goes up a level there.
-func isDotSegment(segment string) bool {
+func IsDotSegment(segment string) bool {
 	withoutParameters, _, _ := strings.Cut(segment, ";")
 	return withoutParameters == "." || withoutParameters == ".."
 }

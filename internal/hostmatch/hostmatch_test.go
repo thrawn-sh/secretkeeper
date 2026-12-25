@@ -108,7 +108,7 @@ func TestMatch(test *testing.T) {
 		{"**.example.com", "xexample.com", false},
 	}
 	for _, testCase := range testCases {
-		if got := MustParse(testCase.pattern).Match(testCase.host); got != testCase.want {
+		if got := mustParse(testCase.pattern).Match(testCase.host); got != testCase.want {
 			test.Errorf("%q.Match(%q) = %v", testCase.pattern, testCase.host, got)
 		}
 	}
@@ -117,12 +117,12 @@ func TestMatch(test *testing.T) {
 func TestSpecificity(test *testing.T) {
 	order := []string{"**.example.com", "**.git.example.com", "*.example.com", "*.git.example.com", "git.example.com"}
 	for index := 1; index < len(order); index++ {
-		lessSpecific, moreSpecific := MustParse(order[index-1]), MustParse(order[index])
+		lessSpecific, moreSpecific := mustParse(order[index-1]), mustParse(order[index])
 		if !lessSpecific.Less(moreSpecific) || moreSpecific.Less(lessSpecific) {
 			test.Errorf("%s should be less specific than %s", lessSpecific, moreSpecific)
 		}
 	}
-	if !MustParse("*.a.com").SameSpecificity(MustParse("*.b.com")) {
+	if first, second := mustParse("*.a.com"), mustParse("*.b.com"); first.Less(second) || second.Less(first) {
 		test.Error("same kind and labels should tie")
 	}
 }
@@ -187,8 +187,33 @@ func TestCovers(test *testing.T) {
 		{"api.example.org", "*.example.org", false},
 	}
 	for _, testCase := range testCases {
-		if got := MustParse(testCase.pattern).Covers(MustParse(testCase.other)); got != testCase.want {
+		if got := mustParse(testCase.pattern).Covers(mustParse(testCase.other)); got != testCase.want {
 			test.Errorf("%s covers %s = %v, want %v", testCase.pattern, testCase.other, got, testCase.want)
+		}
+	}
+}
+
+// mustParse is Parse for patterns that are known to be valid.
+func mustParse(text string) Pattern {
+	pattern, parseError := Parse(text)
+	if parseError != nil {
+		panic(parseError)
+	}
+	return pattern
+}
+
+// A host as the standard library hands it out: IPv6 without brackets.
+func TestNormalizeHostname(test *testing.T) {
+	for host, want := range map[string]string{
+		"Example.COM": "example.com", "192.0.2.1": "192.0.2.1", "2001:db8::1": "[2001:db8::1]", "::1": "[::1]", "2001:DB8:0:0::1": "[2001:db8::1]",
+	} {
+		if got, normalizeError := NormalizeHostname(host); normalizeError != nil || got != want {
+			test.Errorf("NormalizeHostname(%q) = %q, %v; want %q", host, got, normalizeError, want)
+		}
+	}
+	for _, host := range []string{"", "a:b", "[::1]", "::ffff:192.0.2.1", "fe80::1%eth0", "exa mple.com"} {
+		if got, normalizeError := NormalizeHostname(host); normalizeError == nil {
+			test.Errorf("NormalizeHostname(%q) = %q, want an error", host, got)
 		}
 	}
 }

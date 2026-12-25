@@ -45,9 +45,6 @@ type Set struct {
 	foldedOnce sync.Once
 }
 
-// Marker returns the replacement text for a secret name.
-func Marker(name string) string { return "[REDACTED:" + name + "]" }
-
 // NewSet builds a set from secrets.
 func NewSet(secrets []*secret.Value) *Set {
 	return NewSetWith(secrets, nil)
@@ -173,7 +170,7 @@ func (setBuilder *builder) build() *Set {
 	set := &Set{patterns: patterns}
 	texts := make([][]byte, len(patterns))
 	for number := range patterns {
-		patterns[number].marker = []byte(Marker(patterns[number].name))
+		patterns[number].marker = []byte(secret.Marker(patterns[number].name))
 		texts[number] = patterns[number].bytes
 		set.maximumLength = max(set.maximumLength, len(patterns[number].bytes))
 		set.lineBreaks = set.lineBreaks || bytes.IndexByte(patterns[number].bytes, '\n') >= 0

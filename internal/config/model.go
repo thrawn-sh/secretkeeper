@@ -27,7 +27,7 @@ type Config struct {
 	// from ("env:NAME"); serve removes them from its environment.
 	SecretEnvironment []string
 	Warnings          []string          // non-fatal findings, logged at load
-	agentsByName      map[string]*Agent // lookup only, never iterated
+	agentsByName      map[string]*Agent // for the loader's lookups, never iterated
 }
 
 // Listen holds the listen addresses and the limits of the proxy port; an
@@ -96,11 +96,6 @@ const DefaultMaxRequestsPerMinute = 6000
 
 // maximumRequestsPerMinute is the highest rate accepted.
 const maximumRequestsPerMinute = 1000000
-
-// Agent returns the agent with the given name.
-func (configuration *Config) Agent(name string) *Agent {
-	return configuration.agentsByName[name]
-}
 
 // AllowsSource reports whether the agent may connect from address.
 func (agent *Agent) AllowsSource(address netip.Addr) bool {

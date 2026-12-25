@@ -154,10 +154,10 @@ func TestMaxConcurrentRequests(test *testing.T) {
 	if loadError != nil {
 		test.Fatal(loadError)
 	}
-	if limit := configuration.Agent("personal").MaxConcurrentRequests; limit != DefaultMaxConcurrentRequests {
+	if limit := configuration.agentsByName["personal"].MaxConcurrentRequests; limit != DefaultMaxConcurrentRequests {
 		test.Errorf("default limit %d", limit)
 	}
-	if limit := configuration.Agent("work").MaxConcurrentRequests; limit != 3 {
+	if limit := configuration.agentsByName["work"].MaxConcurrentRequests; limit != 3 {
 		test.Errorf("limit %d", limit)
 	}
 	for _, invalid := range []string{"0", "-1", "10001"} {
@@ -175,10 +175,10 @@ func TestMaxRequestsPerMinute(test *testing.T) {
 	if loadError != nil {
 		test.Fatal(loadError)
 	}
-	if rate := configuration.Agent("personal").MaxRequestsPerMinute; rate != DefaultMaxRequestsPerMinute {
+	if rate := configuration.agentsByName["personal"].MaxRequestsPerMinute; rate != DefaultMaxRequestsPerMinute {
 		test.Errorf("default rate %d", rate)
 	}
-	if rate := configuration.Agent("work").MaxRequestsPerMinute; rate != 90 {
+	if rate := configuration.agentsByName["work"].MaxRequestsPerMinute; rate != 90 {
 		test.Errorf("rate %d", rate)
 	}
 	for _, invalid := range []string{"0", "-1", "1000001"} {
@@ -321,6 +321,19 @@ func TestLoadChecks(test *testing.T) {
     target: https://a.example.com:443
     methods: [GET]
     paths: [/a/../b]
+`), "dot segment"},
+		// with path parameters, as a request with such a segment is refused
+		{withServices(`  - name: a
+    agents: [personal]
+    target: https://a.example.com:443
+    methods: [GET]
+    paths: ["/a/..;x/b"]
+`), "dot segment"},
+		{withServices(`  - name: a
+    agents: [personal]
+    target: https://a.example.com:443
+    inject: []
+    git: {repos: ["org/..;x"], fetch: true}
 `), "dot segment"},
 		{withServices(`  - name: a
     agents: [personal]
@@ -716,13 +729,13 @@ func TestEgress(test *testing.T) {
 
 func TestAgentSources(test *testing.T) {
 	configuration := mustParse(test, sample)
-	workAgent := configuration.Agent("work")
+	workAgent := configuration.agentsByName["work"]
 	for address, want := range map[string]bool{"10.0.0.11": true, "10.0.0.12": false, "10.1.2.3": true, "::ffff:10.0.0.11": true} {
 		if got := workAgent.AllowsSource(mustAddress(address)); got != want {
 			test.Errorf("%s = %v", address, got)
 		}
 	}
-	if !configuration.Agent("personal").AllowsSource(mustAddress("192.0.2.1")) {
+	if !configuration.agentsByName["personal"].AllowsSource(mustAddress("192.0.2.1")) {
 		test.Error("no sources means any")
 	}
 }

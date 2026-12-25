@@ -221,42 +221,8 @@ func (logger *Logger) redactLine(line []byte) ([]byte, int) {
 		line, counts = secrets.Replace(line)
 		hits += counts.Total()
 	}
-	line, tokenHits := maskTokens(line)
+	line, tokenHits := redact.MaskTokens(line)
 	return line, hits + tokenHits
-}
-
-// maskTokens replaces anything that looks like an agent token.
-func maskTokens(line []byte) ([]byte, int) {
-	if !bytes.Contains(line, []byte("skp_")) {
-		return line, 0
-	}
-	var output []byte
-	masked := 0
-	rest := line
-	for {
-		start := bytes.Index(rest, []byte("skp_"))
-		if start < 0 {
-			break
-		}
-		end := start + 4
-		for end < len(rest) && isBase64URLCharacter(rest[end]) {
-			end++
-		}
-		output = append(output, rest[:start]...)
-		if end-(start+4) >= 20 {
-			output = append(output, "skp_[REDACTED]"...)
-			masked++
-		} else {
-			output = append(output, rest[start:end]...)
-		}
-		rest = rest[end:]
-	}
-	return append(output, rest...), masked
-}
-
-func isBase64URLCharacter(character byte) bool {
-	return character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z' ||
-		character >= '0' && character <= '9' || character == '-' || character == '_'
 }
 
 // NewRequestID returns a random request id.

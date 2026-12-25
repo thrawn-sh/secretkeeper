@@ -16,12 +16,12 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"code.shadowhunt.de/open-source/secretkeeper/internal/hostmatch"
 	"code.shadowhunt.de/open-source/secretkeeper/internal/secret"
+	"code.shadowhunt.de/open-source/secretkeeper/internal/target"
 )
 
 // Options changes how files referenced by the configuration are read.
@@ -403,8 +403,8 @@ func (loader *loader) loadEgress(rawEgress *rawEgress) {
 func parseHostPort(text string, defaultPort int) (HostPort, error) {
 	host, port := text, defaultPort
 	if colon := strings.LastIndex(text, ":"); colon >= 0 && (!strings.HasPrefix(text, "[") || strings.HasSuffix(text[:colon], "]")) {
-		parsedPort, convertError := strconv.Atoi(text[colon+1:])
-		if convertError != nil || parsedPort < 1 || parsedPort > 65535 || strconv.Itoa(parsedPort) != text[colon+1:] {
+		parsedPort, valid := target.ParsePort(text[colon+1:])
+		if !valid {
 			return HostPort{}, errors.New("invalid port")
 		}
 		host, port = text[:colon], parsedPort
@@ -822,7 +822,7 @@ func (loader *loader) compileInject(where string, list []rawInject, secrets map[
 				loader.addProblem(entryWhere, "query needs a value")
 				continue
 			}
-			if strings.ContainsAny(rawEntry.Query, "&=#?% ") || hasControlCharacter(rawEntry.Query) {
+			if strings.ContainsAny(rawEntry.Query, "&=#?% ") || target.HasControlCharacter(rawEntry.Query) {
 				loader.addProblem(entryWhere, "invalid query parameter name")
 				continue
 			}
@@ -893,7 +893,7 @@ func (loader *loader) compileForwardCredentials(where string, list []string, rul
 		if parameter, isQuery := strings.CutPrefix(entry, "?"); isQuery {
 			name := strings.ToLower(parameter)
 			switch {
-			case parameter == "" || strings.ContainsAny(parameter, "&=#?% ") || hasControlCharacter(parameter):
+			case parameter == "" || strings.ContainsAny(parameter, "&=#?% ") || target.HasControlCharacter(parameter):
 				loader.addProblem(where, "forward_credentials %q: invalid query parameter name", entry)
 			case slices.Contains(rule.ForwardCredentials.Query, name):
 				loader.addProblem(where, "forward_credentials %q: listed twice", entry)
@@ -921,13 +921,9 @@ func (loader *loader) compileForwardCredentials(where string, list []string, rul
 	}
 }
 
-func hasControlCharacter(text string) bool {
-	return strings.ContainsFunc(text, func(character rune) bool { return character < 0x20 || character == 0x7f })
-}
-
 // template parses "{secret}" and "{secret.key}" placeholders.
 func (loader *loader) template(text string, secrets map[string]*secret.Value, usedSecretKeys map[string]bool) (Template, error) {
-	if hasControlCharacter(text) {
+	if target.HasControlCharacter(text) {
 		return Template{}, errors.New("value contains control characters")
 	}
 	var template Template
@@ -1032,7 +1028,7 @@ func (loader *loader) compileGrants(where string, common *rawCommon, rule *Rule)
 		if common.Git.PushOptions != nil {
 			for _, option := range *common.Git.PushOptions {
 				switch {
-				case option == "" || hasControlCharacter(option):
+				case option == "" || target.HasControlCharacter(option):
 					loader.addProblem(where, "git.push_options %q: empty or with control characters", option)
 				case strings.Contains(strings.TrimSuffix(option, "*"), "*"):
 					loader.addProblem(where, "git.push_options %q: \"*\" only at the end, for any rest", option)
@@ -1077,11 +1073,11 @@ func parsePathPattern(text string) (PathPattern, error) {
 			return PathPattern{}, errors.New("invalid percent encoding")
 		case segment == "":
 			return PathPattern{}, errors.New("empty segment (//)")
-		case decoded == "." || decoded == "..":
+		case target.IsDotSegment(decoded):
 			return PathPattern{}, errors.New("dot segment")
 		case segment != "*" && strings.Contains(segment, "*"):
 			return PathPattern{}, errors.New("\"*\" only as a whole segment")
-		case hasControlCharacter(decoded):
+		case target.HasControlCharacter(decoded):
 			return PathPattern{}, errors.New("control character")
 		}
 		pattern.Segments = append(pattern.Segments, decoded)
@@ -1104,7 +1100,7 @@ func parseRepoPattern(text string) (PathPattern, error) {
 		switch {
 		case segment == "":
 			return PathPattern{}, errors.New("empty segment")
-		case segment == "." || segment == "..":
+		case target.IsDotSegment(segment):
 			return PathPattern{}, errors.New("dot segment")
 		case segment != "*" && strings.ContainsAny(segment, "*?[]\\"):
 			return PathPattern{}, errors.New("\"*\" only as a whole segment")

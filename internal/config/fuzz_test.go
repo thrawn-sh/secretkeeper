@@ -67,7 +67,7 @@ func FuzzParse(fuzzTarget *testing.F) {
 			test.Fatal("a configuration without agents was accepted")
 		}
 		for _, agent := range configuration.Agents {
-			if agent.Name == "" || configuration.Agent(agent.Name) != agent || agent.MaxConcurrentRequests < 1 || agent.MaxRequestsPerMinute < 1 {
+			if agent.Name == "" || configuration.agentsByName[agent.Name] != agent || agent.MaxConcurrentRequests < 1 || agent.MaxRequestsPerMinute < 1 {
 				test.Fatalf("agent %+v", agent)
 			}
 		}
@@ -92,7 +92,7 @@ func checkFuzzedRule(test *testing.T, configuration *Config, rule *Rule) {
 		test.Fatalf("rule %s without agents or targets", rule.ID)
 	}
 	for _, agent := range rule.Agents {
-		if configuration.Agent(agent) == nil || !rule.AllowsAgent(agent) {
+		if configuration.agentsByName[agent] == nil || !rule.AllowsAgent(agent) {
 			test.Fatalf("rule %s names the unknown agent %q", rule.ID, agent)
 		}
 	}

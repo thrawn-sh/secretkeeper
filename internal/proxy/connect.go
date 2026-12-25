@@ -24,15 +24,12 @@ import (
 // proxy only sees host and port; TLS stays end to end.
 func (server *Server) serveConnect(responseWriter http.ResponseWriter, request *http.Request, state *configurationState, details *requestDetails) {
 	rawHost, portText, splitError := net.SplitHostPort(request.RequestURI)
-	port, portError := strconv.Atoi(portText)
-	if splitError != nil || portError != nil || port < 1 || port > 65535 || strconv.Itoa(port) != portText {
+	port, validPort := target.ParsePort(portText)
+	if splitError != nil || !validPort {
 		server.deny(responseWriter, details, http.StatusBadRequest, "security.egress_denied", "bad_port", "CONNECT target invalid")
 		return
 	}
-	if net.ParseIP(rawHost) != nil && rawHost != "" && rawHost[0] != '[' && net.ParseIP(rawHost).To4() == nil {
-		rawHost = "[" + rawHost + "]"
-	}
-	host, normalizeError := hostmatch.Normalize(rawHost)
+	host, normalizeError := hostmatch.NormalizeHostname(rawHost)
 	if normalizeError != nil {
 		server.deny(responseWriter, details, http.StatusBadRequest, "security.egress_denied", "bad_host", "CONNECT target invalid")
 		return
@@ -59,10 +56,8 @@ func (server *Server) serveConnect(responseWriter http.ResponseWriter, request *
 		if established {
 			server.metrics.Increment("secretkeeper_tunnels_total", "agent", details.agent)
 		}
-		_ = server.logger.Log(logging.Access, slog.LevelInfo, "access.tunneled", "tunnel closed", append(details.attributes(),
-			slog.Int("status", details.responseRecorder.status),
-			slog.Int64("bytes_in", bytesIn), slog.Int64("bytes_out", bytesOut),
-			slog.Int64("duration_ms", time.Since(details.start).Milliseconds()))...)
+		_ = server.logger.Log(logging.Access, slog.LevelInfo, "access.tunneled", "tunnel closed",
+			details.closing(details.responseRecorder.status, byteCounts(bytesIn, bytesOut)...)...)
 	}()
 
 	dialContext, cancel := context.WithTimeout(request.Context(), dialTimeout)

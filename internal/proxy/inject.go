@@ -9,10 +9,12 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"code.shadowhunt.de/open-source/secretkeeper/internal/config"
 	"code.shadowhunt.de/open-source/secretkeeper/internal/redact"
+	"code.shadowhunt.de/open-source/secretkeeper/internal/target"
 )
 
 func render(template config.Template) string {
@@ -63,20 +65,9 @@ func removeQuery(rawQuery string, names []string) string {
 		return rawQuery
 	}
 	var keep []string
-	for _, keyValue := range strings.Split(rawQuery, "&") {
-		key, _, _ := strings.Cut(keyValue, "=")
-		if decodedKey, decodeError := url.QueryUnescape(key); decodeError == nil {
-			key = decodedKey
-		}
-		drop := false
-		for _, name := range names {
-			if strings.EqualFold(key, name) {
-				drop = true
-				break
-			}
-		}
-		if !drop {
-			keep = append(keep, keyValue)
+	for key, part := range target.QueryParts(rawQuery) {
+		if !slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(key, name) }) {
+			keep = append(keep, part)
 		}
 	}
 	return strings.Join(keep, "&")

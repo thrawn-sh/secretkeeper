@@ -97,6 +97,16 @@ func Normalize(host string) (string, error) {
 	return ascii, nil
 }
 
+// NormalizeHostname is Normalize for a host as the standard library hands
+// it out (net.SplitHostPort, url.URL.Hostname): an IPv6 literal comes
+// without its brackets there.
+func NormalizeHostname(host string) (string, error) {
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	return Normalize(host)
+}
+
 func allDigits(text string) bool {
 	for _, character := range text {
 		if character < '0' || character > '9' {
@@ -148,15 +158,6 @@ func Parse(text string) (Pattern, error) {
 		}
 	}
 	return Pattern{kind: kind, domain: domain}, nil
-}
-
-// MustParse is Parse for tests and constants; it panics on error.
-func MustParse(text string) Pattern {
-	pattern, parseError := Parse(text)
-	if parseError != nil {
-		panic(parseError)
-	}
-	return pattern
 }
 
 // Kind returns the pattern kind.
@@ -216,11 +217,6 @@ func (pattern Pattern) Covers(other Pattern) bool {
 	default:
 		return false
 	}
-}
-
-// SameSpecificity reports whether neither pattern is more specific.
-func (pattern Pattern) SameSpecificity(other Pattern) bool {
-	return !pattern.Less(other) && !other.Less(pattern)
 }
 
 // isLetterDigitHyphenOrDot reports letters, digits, hyphen and dot.

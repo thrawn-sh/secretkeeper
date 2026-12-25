@@ -180,6 +180,19 @@ func newHarness(test *testing.T, yaml string, options harnessOptions) *harness {
 }
 
 // proxyURL returns the proxy URL for an upstream test server and path.
+// agent returns the loaded agent with the given name, for tests that
+// change its limits.
+func (testHarness *harness) agent(name string) *config.Agent {
+	testHarness.test.Helper()
+	for _, agent := range testHarness.configuration.Agents {
+		if agent.Name == name {
+			return agent
+		}
+	}
+	testHarness.test.Fatalf("no agent %q", name)
+	return nil
+}
+
 func (testHarness *harness) proxyURL(upstream *httptest.Server, path string) string {
 	parsed, _ := url.Parse(upstream.URL)
 	return testHarness.proxy.URL + "/https/" + parsed.Hostname() + "/" + parsed.Port() + path

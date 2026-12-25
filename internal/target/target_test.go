@@ -5,6 +5,7 @@ package target
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -115,6 +116,65 @@ func TestQueryKeys(test *testing.T) {
 	want := []string{"a", "b", "c d", "e"}
 	if !reflect.DeepEqual(got, want) {
 		test.Fatalf("got %v want %v", got, want)
+	}
+}
+
+// The parts of a query keep their order and their spelling; only the key
+// is decoded.
+func TestQueryParts(test *testing.T) {
+	var got []string
+	for key, part := range QueryParts("b=1&A%20b=2&&e&%zz=3&=4") {
+		got = append(got, key+" <- "+part)
+	}
+	want := []string{"b <- b=1", "A b <- A%20b=2", " <- ", "e <- e", "%zz <- %zz=3", " <- =4"}
+	if !reflect.DeepEqual(got, want) {
+		test.Errorf("got %q, want %q", got, want)
+	}
+	for range QueryParts("") {
+		test.Error("an empty query has no parts")
+	}
+	// Stopping early is possible.
+	for key := range QueryParts("a=1&b=2") {
+		if key != "a" {
+			test.Errorf("first key %q", key)
+		}
+		break
+	}
+}
+
+// A port has one spelling: decimal, 1 to 65535, no sign, no leading zero.
+func TestParsePort(test *testing.T) {
+	for text, want := range map[string]int{"1": 1, "80": 80, "443": 443, "65535": 65535} {
+		if port, valid := ParsePort(text); !valid || port != want {
+			test.Errorf("ParsePort(%q) = %d %v", text, port, valid)
+		}
+	}
+	for _, text := range []string{"", "0", "00", "080", "65536", "99999", "100000", "+80", "-1", " 80", "80 ", "8o", "٨٠", "0x50", "1e2"} {
+		if port, valid := ParsePort(text); valid {
+			test.Errorf("ParsePort(%q) = %d, want it refused", text, port)
+		}
+	}
+}
+
+func TestSegmentHelpers(test *testing.T) {
+	for segment, want := range map[string][]string{
+		"plain": {"plain"}, "a/b": {"a", "b"}, `a\b`: {"a", "b"}, `/a//b\`: {"a", "b"}, "": {}, "/": {},
+	} {
+		if got := SplitSeparators(segment); !slices.Equal(got, want) {
+			test.Errorf("SplitSeparators(%q) = %q, want %q", segment, got, want)
+		}
+	}
+	for segment, want := range map[string]bool{
+		".": true, "..": true, ".;x": true, "..;jsessionid=1": true, "...": false, ".a": false, "a..": false, "": false, ";..": false,
+	} {
+		if got := IsDotSegment(segment); got != want {
+			test.Errorf("IsDotSegment(%q) = %v", segment, got)
+		}
+	}
+	for text, want := range map[string]bool{"plain text": false, "tab\there": true, "line\nbreak": true, "nul\x00": true, "del\x7f": true, "ümlaut": false, "": false} {
+		if got := HasControlCharacter(text); got != want {
+			test.Errorf("HasControlCharacter(%q) = %v", text, got)
+		}
 	}
 }
 

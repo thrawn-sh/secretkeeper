@@ -54,7 +54,7 @@ func referenceReplace(names, texts []string, data []byte) (string, Counts) {
 			position++
 			continue
 		}
-		output = append(output, Marker(names[longest])...)
+		output = append(output, secret.Marker(names[longest])...)
 		counts[names[longest]]++
 		position += len(texts[longest])
 	}

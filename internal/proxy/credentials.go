@@ -4,11 +4,11 @@ package proxy
 
 import (
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 
 	"code.shadowhunt.de/open-source/secretkeeper/internal/config"
+	"code.shadowhunt.de/open-source/secretkeeper/internal/target"
 )
 
 // A rule that injects a secret sends exactly that credential. Credentials
@@ -117,11 +117,7 @@ func (policy credentialPolicy) clientCredentials(header http.Header, rawQuery, t
 	}
 	if rawQuery != "" {
 		var keep []string
-		for _, keyValue := range strings.Split(rawQuery, "&") {
-			key, _, _ := strings.Cut(keyValue, "=")
-			if decodedKey, decodeError := url.QueryUnescape(key); decodeError == nil {
-				key = decodedKey
-			}
+		for key, part := range target.QueryParts(rawQuery) {
 			lowerKey := strings.ToLower(key)
 			if credentialQuery[lowerKey] && !policy.query[lowerKey] {
 				if name := "?" + lowerKey; !slices.Contains(dropped, name) {
@@ -129,7 +125,7 @@ func (policy credentialPolicy) clientCredentials(header http.Header, rawQuery, t
 				}
 				continue
 			}
-			keep = append(keep, keyValue)
+			keep = append(keep, part)
 		}
 		forwardedQuery = strings.Join(keep, "&")
 	}

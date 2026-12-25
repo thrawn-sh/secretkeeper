@@ -26,7 +26,7 @@ func TestConcurrencyLimitPerAgent(test *testing.T) {
 	})
 	upstream, roots := tlsUpstream(test, router, false)
 	testHarness := newHarness(test, basicService(upstreamPort(upstream), ""), harnessOptions{roots: roots})
-	testHarness.configuration.Agent("a").MaxConcurrentRequests = 1
+	testHarness.agent("a").MaxConcurrentRequests = 1
 
 	slowDone := make(chan string)
 	go func() {
@@ -112,7 +112,7 @@ func TestConcurrencyLimiterParallel(test *testing.T) {
 func TestRateLimitPerAgent(test *testing.T) {
 	upstream, roots := tlsUpstream(test, &echoHandler{}, false)
 	testHarness := newHarness(test, basicService(upstreamPort(upstream), ""), harnessOptions{roots: roots})
-	testHarness.configuration.Agent("a").MaxRequestsPerMinute = 3
+	testHarness.agent("a").MaxRequestsPerMinute = 3
 
 	// The allowance of a minute may be used at once; denied requests count
 	// like forwarded ones.

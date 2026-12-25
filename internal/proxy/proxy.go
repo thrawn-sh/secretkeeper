@@ -194,6 +194,21 @@ func (details *requestDetails) attributes() []slog.Attr {
 	return attributes
 }
 
+// closing returns the attributes of the access line that ends a request:
+// what the request was, the status it ended with, what the caller adds,
+// and how long it took.
+func (details *requestDetails) closing(status int, extra ...slog.Attr) []slog.Attr {
+	attributes := append(details.attributes(), slog.Int("status", status))
+	attributes = append(attributes, extra...)
+	return append(attributes, slog.Int64("duration_ms", time.Since(details.start).Milliseconds()))
+}
+
+// byteCounts returns the attributes for the bytes that came from the
+// client and the bytes that went to it.
+func byteCounts(bytesIn, bytesOut int64) []slog.Attr {
+	return []slog.Attr{slog.Int64("bytes_in", bytesIn), slog.Int64("bytes_out", bytesOut)}
+}
+
 // maximumPathArea bounds the path area in keys and summary lines.
 const maximumPathArea = 64
 
@@ -445,8 +460,7 @@ func (server *Server) logDenial(details *requestDetails, status int, event, reas
 			_ = server.logger.Log(logging.Security, slog.LevelDebug, "security.rule_trace", "why no rule allows the request", append(details.attributes(), details.ruleTrace...)...)
 		}
 		defer func() {
-			_ = server.logger.Log(logging.Access, slog.LevelInfo, "access.denied", "request denied", append(details.attributes(),
-				slog.Int("status", status), slog.String("reason", reason), slog.Int64("duration_ms", time.Since(details.start).Milliseconds()))...)
+			_ = server.logger.Log(logging.Access, slog.LevelInfo, "access.denied", "request denied", details.closing(status, slog.String("reason", reason))...)
 		}()
 	}
 	return status, reason
@@ -527,13 +541,8 @@ func (server *Server) forward(responseWriter http.ResponseWriter, request *http.
 			bytesIn += hijacked.read.Load()
 			bytesOut += hijacked.written.Load()
 		}
-		_ = server.logger.Log(logging.Access, slog.LevelInfo, "access.forwarded", "request forwarded", append(details.attributes(),
-			slog.Int("status", status),
-			slog.Int64("bytes_in", bytesIn),
-			slog.Int64("bytes_out", bytesOut),
-			slog.Int64("duration_ms", time.Since(details.start).Milliseconds()),
-			slog.Int64("upstream_ms", details.upstreamMilliseconds),
-		)...)
+		_ = server.logger.Log(logging.Access, slog.LevelInfo, "access.forwarded", "request forwarded", append(details.closing(status, byteCounts(bytesIn, bytesOut)...),
+			slog.Int64("upstream_ms", details.upstreamMilliseconds))...)
 		if panicValue != nil {
 			panic(panicValue)
 		}

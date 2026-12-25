@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"code.shadowhunt.de/open-source/secretkeeper/internal/target"
 )
 
 // Operation is a git smart-HTTP operation.
@@ -100,7 +102,7 @@ func Classify(method string, segments []string, rawQuery string) (Operation, []s
 func splitEncodedSeparators(segments []string) []string {
 	var split []string
 	for _, segment := range segments {
-		split = append(split, strings.FieldsFunc(segment, func(character rune) bool { return character == '/' || character == '\\' })...)
+		split = append(split, target.SplitSeparators(segment)...)
 		if segment == "" {
 			split = append(split, "")
 		}

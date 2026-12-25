@@ -15,12 +15,14 @@ import (
 	"strings"
 
 	"code.shadowhunt.de/open-source/secretkeeper/internal/config"
+	"code.shadowhunt.de/open-source/secretkeeper/internal/redact"
 )
 
-// Prefix starts every agent token.
-const Prefix = "skp_"
+// prefix starts every agent token; the redaction code recognizes tokens
+// by it.
+const prefix = redact.TokenPrefix
 
-const tokenLength = len(Prefix) + 43 // 32 bytes base64url without padding
+const tokenLength = len(prefix) + 43 // 32 bytes base64url without padding
 
 // NewToken returns a new random token and its hex SHA-256.
 func NewToken() (token, hash string, failure error) {
@@ -28,17 +30,17 @@ func NewToken() (token, hash string, failure error) {
 	if _, readError := rand.Read(randomBytes[:]); readError != nil {
 		return "", "", readError
 	}
-	token = Prefix + base64.RawURLEncoding.EncodeToString(randomBytes[:])
+	token = prefix + base64.RawURLEncoding.EncodeToString(randomBytes[:])
 	digest := sha256.Sum256([]byte(token))
 	return token, hex.EncodeToString(digest[:]), nil
 }
 
 // wellFormed checks the token format before hashing.
 func wellFormed(token string) bool {
-	if len(token) != tokenLength || !strings.HasPrefix(token, Prefix) {
+	if len(token) != tokenLength || !strings.HasPrefix(token, prefix) {
 		return false
 	}
-	_, decodeError := base64.RawURLEncoding.DecodeString(token[len(Prefix):])
+	_, decodeError := base64.RawURLEncoding.DecodeString(token[len(prefix):])
 	return decodeError == nil
 }
 
@@ -89,27 +91,27 @@ func extract(value string) (string, bool) {
 		rest = strings.TrimSpace(rest)
 		switch strings.ToLower(scheme) {
 		case "bearer":
-			return rest, strings.HasPrefix(rest, Prefix)
+			return rest, strings.HasPrefix(rest, prefix)
 		case "basic":
 			decoded, decodeError := base64.StdEncoding.DecodeString(rest)
 			if decodeError != nil {
 				return "", false
 			}
 			user, password, _ := strings.Cut(string(decoded), ":")
-			if strings.HasPrefix(password, Prefix) {
+			if strings.HasPrefix(password, prefix) {
 				return password, true
 			}
-			return user, strings.HasPrefix(user, Prefix)
+			return user, strings.HasPrefix(user, prefix)
 		}
 		return "", false
 	}
-	return value, strings.HasPrefix(value, Prefix)
+	return value, strings.HasPrefix(value, prefix)
 }
 
-// StripTokens removes every header value that carries a skp_ token, in
-// any header, so no agent token (valid or not) leaves the proxy in a
-// header. Tokens in the query or body are the agent's own doing and are
-// not touched.
+// StripTokens removes every header value that carries a skp_ token or
+// something shaped like one, in any header, so no agent token (valid or
+// not) leaves the proxy in a header. Tokens in the query or body are the
+// agent's own doing and are not touched.
 func StripTokens(header http.Header) {
 	names := make([]string, 0, len(header))
 	for name := range header {
@@ -120,7 +122,7 @@ func StripTokens(header http.Header) {
 		values := header.Values(name)
 		keep := values[:0:0]
 		for _, value := range values {
-			if _, found := extract(value); !found && !ContainsToken(value) {
+			if _, found := extract(value); !found && !redact.ContainsToken(value) {
 				keep = append(keep, value)
 			}
 		}
@@ -132,30 +134,6 @@ func StripTokens(header http.Header) {
 			header.Add(name, value)
 		}
 	}
-}
-
-// ContainsToken reports whether text contains something shaped like an
-// agent token: the prefix followed by at least 20 base64url characters.
-func ContainsToken(text string) bool {
-	for rest := text; ; {
-		index := strings.Index(rest, Prefix)
-		if index < 0 {
-			return false
-		}
-		rest = rest[index+len(Prefix):]
-		length := 0
-		for length < len(rest) && isBase64URLCharacter(rest[length]) {
-			length++
-		}
-		if length >= 20 {
-			return true
-		}
-	}
-}
-
-func isBase64URLCharacter(character byte) bool {
-	return character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z' ||
-		character >= '0' && character <= '9' || character == '-' || character == '_'
 }
 
 // BearerMatches reports whether an Authorization value is "Bearer
