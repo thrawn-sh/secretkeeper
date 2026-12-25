@@ -61,6 +61,8 @@ Method and path override headers (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-
 
 Each agent may have at most `max_concurrent_requests` requests open at the same time (default 64, set per agent); open streams, WebSockets and `CONNECT` tunnels count until they close. Beyond that the proxy answers `429`.
 
+The proxy port holds at most `listen.max_connections` connections at the same time (default 1024). Inbound is HTTP/1.1, so every open request, stream, WebSocket, tunnel and idle keep-alive connection is one; further connections wait until one closes. One source address may hold `listen.max_connections_per_source` of them (default: a quarter). A connection beyond that is reset at once and logged as `security.connection_limit`, so a single container cannot take every slot without ever sending a token. Raise both for many agents, and the second one where agents share an address. Every forwarded request needs two file descriptors; `serve` warns when the limit of the process (`ulimit -n`) is too low for the setting.
+
 ## Configuration
 Global: `version`, `listen`, `log`, `agents`, `egress`. Everything about a service is in one block:
 
@@ -122,7 +124,7 @@ Push options (`git push -o …`) are refused unless the rule lists them in `push
 
 **Secrets from the environment:** `secret: env:ANTHROPIC_KEY` reads the variable instead of a file, with the same checks; unset or empty is an error. `secretkeeper serve` removes these variables from its environment after loading. Files are preferable: environment variables show up in `podman inspect`, compose files and `.env` files, and the kernel keeps the start environment readable in `/proc/<pid>/environ` for the same user. A file literally named `env:…` is written `./env:…`.
 
-**No reload.** The configuration, secret files and CA files are read once at start. Changes, including a revoked agent token or a rotated secret, take effect after a restart (`podman restart secretkeeper`); run `secretkeeper check` first. There is no management API: the files are the only source of the configuration.
+**No reload.** The configuration, secret files and CA files are read once at start. Changes, including a revoked agent token or a rotated secret, take effect after a restart (`podman restart secretkeeper`); run `secretkeeper check` first. A restart cuts every stream that is still open after `listen.shutdown_seconds` (default 10); with many agents, raise it so that running requests finish, and give the container at least as long to stop (`stop_grace_period`, `podman stop -t`). There is no management API: the files are the only source of the configuration.
 
 ## Responses
 - Absolute and root-relative URLs in `Location`, `Content-Location` and `Link` are rewritten into proxy form when one of the agent's rules reaches the target; injected query parameters are removed from them.
@@ -202,6 +204,7 @@ One JSON line per event on stdout (`LOG_FORMAT=text` for development). Every lin
 | `access.tunneled` | access | `CONNECT` tunnel closed |
 | `security.auth_missing` / `auth_invalid` / `source_mismatch` | security | no token, unknown token, token from a wrong source address |
 | `security.limit_exceeded` | security | the agent has `max_concurrent_requests` requests open (`limit` is logged) |
+| `security.connection_limit` | security | a connection was reset because its source address holds its share already (`listener`: `proxy` or `health`, `source`, `limit`) |
 | `security.no_rule` | security | no rule allows the request (`reason: no_rule`, `rule_conflict`, `host_shadowed`: the host has rules of its own, a wildcard rule would have allowed it, or `method_not_allowed` for `TRACE`/`TRACK`) |
 | `security.bad_target` | security | target not in proxy form or not normalized (`reason`: `userinfo`, `encoded_host`, `dot_segment`, `bad_port`, `bad_escape` for paths Go would escape again, …) |
 | `security.ssrf_blocked` | security | target resolves to a private address without allowance |
@@ -217,14 +220,14 @@ One JSON line per event on stdout (`LOG_FORMAT=text` for development). Every lin
 | `security.log_recovered` | security | the log is writable again after a write error |
 | `upstream.tls_failed` / `timeout` / `failed` / `bad_response` / `canceled` | upstream | upstream problems, reduced to a `reason` code |
 | `config.loaded` / `config.warning` | config | configuration active, non-fatal findings |
-| `lifecycle.started` / `stopped` | lifecycle | start and stop; on stop, open requests get up to 10 s, then streams, tunnels and WebSockets are closed and each still writes its access line |
+| `lifecycle.started` / `stopping` / `stopped` | lifecycle | start and stop; on a stop signal no new connections are accepted, open requests get up to `listen.shutdown_seconds` (default 10), then streams, tunnels and WebSockets are closed and each still writes its access line |
 
 **No secrets in logs, by construction:** secrets live in a type whose every formatting method prints `[REDACTED:<name>]`; only the injecting code may reveal the value (enforced by a test). A final pass masks loaded secret values and anything shaped like an agent token in every line. The test suite runs with canary secrets and fails if one appears in any log line or response to the agent.
 
 **Fail-closed:** if a `security` line cannot be written, the request gets a 503; while the log is not writable, nothing is forwarded.
 
 ## Endpoints
-The health listener (`listen.health`, default `:9090`) serves `/healthz`, `/readyz` (not ready while the audit log cannot be written, the proxy then refuses every request) and `/metrics` (Prometheus text format: requests by agent, rule and status, denials by reason, redactions, dropped client credentials, open streams and tunnels). `/metrics` names agents, rules and secrets (never values), so it answers only loopback without a token. Anything else needs `Authorization: Bearer <token>` with the token whose hash is `listen.metrics_token_sha256` (create it with `secretkeeper token`; it must not be an agent token); without that setting, only loopback gets metrics. Refusals are 401 and logged as `security.metrics_denied`. `/healthz` and `/readyz` stay open for probes. For Prometheus: `authorization: {credentials_file: /run/secrets/secretkeeper-metrics}`.
+The health listener (`listen.health`, default `:9090`) serves `/healthz`, `/readyz` (not ready while the audit log cannot be written, the proxy then refuses every request) and `/metrics` (Prometheus text format: requests by agent, rule and status, denials by reason, redactions, dropped client credentials, open connections, streams and tunnels, refused connections). `/metrics` names agents, rules and secrets (never values), so it answers only loopback without a token. Anything else needs `Authorization: Bearer <token>` with the token whose hash is `listen.metrics_token_sha256` (create it with `secretkeeper token`; it must not be an agent token); without that setting, only loopback gets metrics. Refusals are 401 and logged as `security.metrics_denied`. `/healthz` and `/readyz` stay open for probes. The port takes 64 connections, 16 from one source address, and closes idle ones after 30 s. For Prometheus: `authorization: {credentials_file: /run/secrets/secretkeeper-metrics}`.
 
 ## Container
 ```sh

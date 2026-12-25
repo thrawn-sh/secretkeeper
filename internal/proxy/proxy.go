@@ -188,7 +188,7 @@ func (server *Server) ServeHTTP(responseWriter http.ResponseWriter, request *htt
 		return
 	}
 	details.agent = identity.Agent.Name
-	if remote, parseError := netip.ParseAddrPort(request.RemoteAddr); parseError != nil || !identity.Agent.AllowsSource(remote.Addr()) {
+	if source, valid := SourceAddress(request.RemoteAddr); !valid || !identity.Agent.AllowsSource(source) {
 		server.deny(responseWriter, details, http.StatusProxyAuthRequired, "security.source_mismatch", "source_mismatch", "token used from a source address that is not allowed")
 		return
 	}

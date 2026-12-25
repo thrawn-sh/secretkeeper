@@ -154,8 +154,14 @@ func commandServe(arguments []string, standardError io.Writer) int {
 		MaxHeaderBytes:    256 << 10,
 		ErrorLog:          log.New(io.Discard, "", 0),
 	}
+	limitedListener := proxy.NewLimitListener(proxyListener, proxy.ListenerLimits{
+		Total: configuration.Listen.MaxConnections, PerSource: configuration.Listen.MaxConnectionsPerSource,
+		Refused: reportRefused(logger, metricsRegistry, "proxy", configuration.Listen.MaxConnectionsPerSource),
+	})
+	metricsRegistry.Gauge("secretkeeper_open_connections", "Connections open on the proxy port.", limitedListener.Open)
+	warnDescriptorLimit(logger, configuration.Listen.MaxConnections)
 	serveErrors := make(chan error, 2)
-	go func() { serveErrors <- proxyServer.Serve(proxy.NewLimitListener(proxyListener, 1024)) }()
+	go func() { serveErrors <- proxyServer.Serve(limitedListener) }()
 
 	var healthServer *http.Server
 	if configuration.Listen.Health != "" {
@@ -164,12 +170,22 @@ func commandServe(arguments []string, standardError io.Writer) int {
 			_ = logger.Log(logging.Lifecycle, slog.LevelError, "lifecycle.listen_failed", "cannot listen", slog.String("addr", configuration.Listen.Health))
 			return 1
 		}
+		// Probes and a scraper: a few short requests. The limits keep a
+		// client on the same network from holding the port open.
 		healthServer = &http.Server{
 			Handler:           healthHandler(logger, metricsRegistry, configuration.Listen),
 			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       10 * time.Second,
+			WriteTimeout:      10 * time.Second,
+			IdleTimeout:       30 * time.Second,
+			MaxHeaderBytes:    16 << 10,
 			ErrorLog:          log.New(io.Discard, "", 0),
 		}
-		go func() { serveErrors <- healthServer.Serve(healthListener) }()
+		limitedHealthListener := proxy.NewLimitListener(healthListener, proxy.ListenerLimits{
+			Total: healthConnections, PerSource: healthConnectionsPerSource,
+			Refused: reportRefused(logger, metricsRegistry, "health", healthConnectionsPerSource),
+		})
+		go func() { serveErrors <- healthServer.Serve(limitedHealthListener) }()
 	}
 	_ = logger.Log(logging.Lifecycle, slog.LevelInfo, "lifecycle.started", "secretkeeper started",
 		slog.String("version", version), slog.String("proxy", configuration.Listen.Proxy), slog.String("health", configuration.Listen.Health))
@@ -194,7 +210,9 @@ eventLoop:
 		}
 	}
 
-	shutdownContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	_ = logger.Log(logging.Lifecycle, slog.LevelInfo, "lifecycle.stopping", "no new connections, open requests may finish",
+		slog.Int64("open_connections", limitedListener.Open()), slog.Int("shutdown_seconds", int(configuration.Listen.Shutdown/time.Second)))
+	shutdownContext, cancel := context.WithTimeout(context.Background(), configuration.Listen.Shutdown)
 	defer cancel()
 	// Shutdown waits for plain requests; Close then cuts the streams that
 	// are still open, and the handler closes tunnels and WebSockets and
@@ -205,12 +223,51 @@ eventLoop:
 	defer cancelHandlers()
 	_ = proxyHandler.Shutdown(handlerContext)
 	if healthServer != nil {
-		_ = healthServer.Shutdown(shutdownContext)
+		// Open to the end: probes and the scraper see the drain.
+		_ = healthServer.Shutdown(handlerContext)
 	}
 	logger.FlushSuppressed()
 	_ = logger.Log(logging.Lifecycle, slog.LevelInfo, "lifecycle.stopped", "secretkeeper stopped")
 	return exitCode
 }
+
+// Limits of the health port, which serves probes and one scraper.
+const (
+	healthConnections          = 64
+	healthConnectionsPerSource = 16
+)
+
+// reportRefused returns what a listener calls for a connection it reset
+// because the source address holds its share already: a counter, and a
+// security line that is summarized when it repeats.
+func reportRefused(logger *logging.Logger, registry *metrics.Registry, listener string, limit int) func(netip.Addr) {
+	return func(source netip.Addr) {
+		registry.Increment("secretkeeper_connections_refused_total", "listener", listener)
+		attributes := []slog.Attr{slog.String("reason", "connection_limit"), slog.String("listener", listener), slog.String("source", source.String())}
+		if logger.AllowDenial("connections|"+listener+"|"+source.String(), attributes...) {
+			_ = logger.Log(logging.Security, slog.LevelWarn, "security.connection_limit", "connection reset: too many from this source address",
+				append(attributes, slog.Int("limit", limit))...)
+		}
+	}
+}
+
+// warnDescriptorLimit warns when the process may not open enough files for
+// the connections it is to hold: a forwarded request needs one for the
+// agent and one for the upstream.
+func warnDescriptorLimit(logger *logging.Logger, connections int) {
+	var limit syscall.Rlimit
+	if syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit) != nil {
+		return
+	}
+	if needed := uint64(connections)*2 + descriptorReserve; limit.Cur < needed { // #nosec G115 -- the loader keeps connections between 1 and 1000000
+		_ = logger.Log(logging.Config, slog.LevelWarn, "config.warning", "listen.max_connections needs more open files than the process may have (ulimit -n)",
+			slog.Uint64("needed", needed), slog.Uint64("limit", limit.Cur))
+	}
+}
+
+// descriptorReserve is the number of files the process needs besides
+// connections (listeners, log, DNS lookups).
+const descriptorReserve = 64
 
 func newLogger(configuration *config.Config, output io.Writer) (*logging.Logger, error) {
 	global, classes, levelError := logging.LevelsFromEnvironment(os.Getenv, configuration.Log.Level)
@@ -276,7 +333,7 @@ func healthHandler(logger *logging.Logger, metricsRegistry *metrics.Registry, li
 // as "Authorization: Bearer <token>". /healthz and /readyz stay open for
 // probes: they show nothing but the state.
 func metricsDenial(request *http.Request, listen config.Listen) string {
-	if remote, parseError := netip.ParseAddrPort(request.RemoteAddr); parseError == nil && remote.Addr().Unmap().IsLoopback() {
+	if source, valid := proxy.SourceAddress(request.RemoteAddr); valid && source.IsLoopback() {
 		return ""
 	}
 	authorization := request.Header.Get("Authorization")
@@ -293,8 +350,8 @@ func metricsDenial(request *http.Request, listen config.Listen) string {
 
 // remoteAddress is the client IP of a request, without the port.
 func remoteAddress(request *http.Request) string {
-	if remote, parseError := netip.ParseAddrPort(request.RemoteAddr); parseError == nil {
-		return remote.Addr().Unmap().String()
+	if source, valid := proxy.SourceAddress(request.RemoteAddr); valid {
+		return source.String()
 	}
 	return request.RemoteAddr
 }

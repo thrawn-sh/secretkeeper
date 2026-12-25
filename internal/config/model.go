@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"code.shadowhunt.de/open-source/secretkeeper/internal/hostmatch"
 	"code.shadowhunt.de/open-source/secretkeeper/internal/secret"
@@ -29,16 +30,37 @@ type Config struct {
 	agentsByName      map[string]*Agent // lookup only, never iterated
 }
 
-// Listen holds the listen addresses; an empty Health disables it.
+// Listen holds the listen addresses and the limits of the proxy port; an
+// empty Health disables the health port.
 type Listen struct {
 	Proxy  string
 	Health string
+	// MaxConnections is how many connections the proxy port holds at the
+	// same time: every open request, stream, tunnel and idle keep-alive
+	// connection is one.
+	MaxConnections int
+	// MaxConnectionsPerSource is how many of them one source address may
+	// hold.
+	MaxConnectionsPerSource int
+	// Shutdown is how long open requests may finish after a stop signal
+	// before they are cut.
+	Shutdown time.Duration
 	// MetricsTokenHash is the SHA-256 of the token /metrics wants from
 	// clients that are not on loopback. Without it, only loopback gets
 	// metrics.
 	MetricsTokenHash    [32]byte
 	HasMetricsTokenHash bool
 }
+
+// Defaults and bounds of the limits in the listen block. Without a value
+// of its own, one source address may hold a quarter of the connections.
+const (
+	DefaultMaxConnections  = 1024
+	maximumConnections     = 1000000
+	sourceShare            = 4
+	DefaultShutdownSeconds = 10
+	maximumShutdownSeconds = 3600
+)
 
 // Log holds the logging defaults from the file (environment wins).
 type Log struct {

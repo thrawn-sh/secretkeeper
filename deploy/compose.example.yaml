@@ -51,7 +51,11 @@ services:
         max-size: "10m"
         max-file: "10"
     restart: unless-stopped
-    # Resource limits (the proxy accepts at most 1024 connections).
+    # Longer than listen.shutdown_seconds in config.yaml (default 10), so that
+    # open requests can finish before the container is killed.
+    stop_grace_period: 20s
+    # Resource limits. They fit the default of 1024 connections
+    # (listen.max_connections); raise them together.
     mem_limit: 256m
     pids_limit: 128
     cpus: 1

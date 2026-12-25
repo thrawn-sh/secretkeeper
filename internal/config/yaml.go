@@ -30,6 +30,10 @@ type rawListen struct {
 	Health *string `yaml:"health"`
 
 	MetricsTokenSHA256 string `yaml:"metrics_token_sha256"`
+
+	MaxConnections          *int `yaml:"max_connections"`
+	MaxConnectionsPerSource *int `yaml:"max_connections_per_source"`
+	ShutdownSeconds         *int `yaml:"shutdown_seconds"`
 }
 
 type rawLog struct {

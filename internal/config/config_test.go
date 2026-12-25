@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"code.shadowhunt.de/open-source/secretkeeper/internal/secret"
 	"code.shadowhunt.de/open-source/secretkeeper/internal/target"
@@ -1114,6 +1115,56 @@ func TestEgressPerAgent(test *testing.T) {
 	} {
 		if got := parseErrorText(test, header+document+sample); !strings.Contains(got, want) {
 			test.Errorf("error does not contain %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestListenLimits(test *testing.T) {
+	defaults := mustParse(test, sample).Listen
+	if defaults.MaxConnections != 1024 || defaults.MaxConnectionsPerSource != 256 || defaults.Shutdown != 10*time.Second {
+		test.Errorf("defaults: %+v", defaults)
+	}
+	parse := func(listen string) (*Config, error) {
+		return Parse([]byte("listen: "+listen+"\n"+header+sample), "/etc/secretkeeper", fakeOptions())
+	}
+	configuration, loadError := parse("{max_connections: 4000, shutdown_seconds: 300}")
+	if loadError != nil {
+		test.Fatal(loadError)
+	}
+	if listen := configuration.Listen; listen.MaxConnections != 4000 || listen.MaxConnectionsPerSource != 1000 || listen.Shutdown != 5*time.Minute {
+		test.Errorf("a quarter of the connections per source: %+v", listen)
+	}
+	if configuration, loadError = parse("{max_connections: 2, max_connections_per_source: 2, shutdown_seconds: 0}"); loadError != nil {
+		test.Fatal(loadError)
+	}
+	if listen := configuration.Listen; listen.MaxConnections != 2 || listen.MaxConnectionsPerSource != 2 || listen.Shutdown != 0 {
+		test.Errorf("explicit values: %+v", listen)
+	}
+	// The default of 64 open requests per agent does not fit into 2
+	// connections per source: one warning for all agents.
+	warnings := strings.Join(configuration.Warnings, "\n")
+	if !strings.Contains(warnings, "listen.max_connections_per_source: 2 is below max_concurrent_requests of 2 agents (highest 64)") {
+		test.Errorf("warnings: %s", warnings)
+	}
+	if configuration, loadError = parse("{max_connections: 3}"); loadError != nil || configuration.Listen.MaxConnectionsPerSource != 1 {
+		test.Errorf("at least one connection per source: %v %v", configuration, loadError)
+	}
+	if strings.Contains(strings.Join(mustParse(test, sample).Warnings, "\n"), "max_connections_per_source") {
+		test.Error("warning with the defaults")
+	}
+
+	for listen, want := range map[string]string{
+		"{max_connections: 0}":                                  "listen.max_connections: must be between 1 and 1000000",
+		"{max_connections: 1000001}":                            "listen.max_connections: must be between 1 and 1000000",
+		"{max_connections_per_source: 0}":                       "listen.max_connections_per_source: must be between 1 and max_connections (1024)",
+		"{max_connections: 10, max_connections_per_source: 11}": "listen.max_connections_per_source: must be between 1 and max_connections (10)",
+		"{shutdown_seconds: -1}":                                "listen.shutdown_seconds: must be between 0 and 3600",
+		"{shutdown_seconds: 3601}":                              "listen.shutdown_seconds: must be between 0 and 3600",
+		"{shutdown_seconds: 10s}":                               "cannot construct",
+		"{max_connections: many}":                               "cannot construct",
+	} {
+		if _, parseError := parse(listen); parseError == nil || !strings.Contains(parseError.Error(), want) {
+			test.Errorf("%s: %v", listen, parseError)
 		}
 	}
 }

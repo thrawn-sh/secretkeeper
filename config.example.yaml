@@ -17,6 +17,13 @@ listen:
   health: 0.0.0.0:9090
   # /metrics answers loopback only; other clients (Prometheus) send this token as Bearer.
   # metrics_token_sha256: "<sha256 of the metrics token, secretkeeper token>"
+  # Connections on the proxy port: every open request, stream, tunnel and idle keep-alive
+  # connection is one. One source address may hold a quarter unless set here.
+  # max_connections: 1024
+  # max_connections_per_source: 256
+  # Seconds that open requests get to finish when the proxy stops (it has no reload: every
+  # configuration change is a restart). The container needs at least as long to stop.
+  # shutdown_seconds: 10
 
 log:
   level: info                     # error | warn | info | debug (access/security stay on)

@@ -4,11 +4,15 @@ package main
 
 import (
 	"bytes"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+
+	"code.shadowhunt.de/open-source/secretkeeper/internal/logging"
+	"code.shadowhunt.de/open-source/secretkeeper/internal/metrics"
 )
 
 func TestRun(test *testing.T) {
@@ -97,5 +101,34 @@ func TestHealth(test *testing.T) {
 	var standardOutput, standardError bytes.Buffer
 	if exitCode := run([]string{"health", "-addr", "127.0.0.1:1"}, &standardOutput, &standardError); exitCode != 1 {
 		test.Fatalf("unreachable: %d %q", exitCode, standardError.String())
+	}
+}
+
+func TestReportRefused(test *testing.T) {
+	var logs bytes.Buffer
+	registry := metrics.New()
+	report := reportRefused(logging.New(&logs, logging.Options{}), registry, "proxy", 256)
+	for range 12 {
+		report(netip.MustParseAddr("10.89.1.10"))
+	}
+	report(netip.MustParseAddr("10.89.1.11"))
+	lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+	// Ten lines for the first source, then silence until the summary; the
+	// second source is counted on its own.
+	if len(lines) != 11 {
+		test.Fatalf("%d lines, want 11:\n%s", len(lines), logs.String())
+	}
+	for _, want := range []string{`"event":"security.connection_limit"`, `"listener":"proxy"`, `"source":"10.89.1.10"`, `"limit":256`, `"reason":"connection_limit"`} {
+		if !strings.Contains(lines[0], want) {
+			test.Errorf("missing %s in %s", want, lines[0])
+		}
+	}
+	if !strings.Contains(lines[10], `"source":"10.89.1.11"`) {
+		test.Errorf("second source: %s", lines[10])
+	}
+	var written strings.Builder
+	_, _ = registry.WriteTo(&written)
+	if !strings.Contains(written.String(), `secretkeeper_connections_refused_total{listener="proxy"} 13`) {
+		test.Errorf("counter:\n%s", written.String())
 	}
 }

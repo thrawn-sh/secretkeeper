@@ -161,7 +161,7 @@ func newHarness(test *testing.T, yaml string, options harnessOptions) *harness {
 	testHarness.server = New(logger, metrics.New(), configuration, Options{RootCAs: options.roots, EgressPrivateCIDRs: options.egressPrivateCIDRs, ClientHelloTimeout: options.clientHelloTimeout, TunnelIdleTimeout: options.tunnelIdleTimeout, EgressHosts: options.egressHosts})
 	// The production listener: its connections allow half-close.
 	testHarness.proxy = httptest.NewUnstartedServer(testHarness.server)
-	testHarness.proxy.Listener = NewLimitListener(testHarness.proxy.Listener, 1024)
+	testHarness.proxy.Listener = NewLimitListener(testHarness.proxy.Listener, ListenerLimits{Total: 1024})
 	testHarness.proxy.Start()
 	test.Cleanup(testHarness.proxy.Close)
 	return testHarness

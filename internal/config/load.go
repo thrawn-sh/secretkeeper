@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"code.shadowhunt.de/open-source/secretkeeper/internal/hostmatch"
 	"code.shadowhunt.de/open-source/secretkeeper/internal/secret"
@@ -170,6 +171,7 @@ func (loader *loader) load(raw *rawConfig) {
 			loader.configuration.Listen.HasMetricsTokenHash = true
 		}
 	}
+	loader.loadListenLimits(&raw.Listen)
 	switch raw.Log.Level {
 	case "", "error", "warn", "info", "debug":
 	default:
@@ -184,6 +186,7 @@ func (loader *loader) load(raw *rawConfig) {
 
 	loader.loadAgents(raw.Agents)
 	loader.checkMetricsToken()
+	loader.checkSourceShare()
 	loader.loadEgress(raw.Egress)
 
 	if len(raw.Services) == 0 {
@@ -216,6 +219,52 @@ func (loader *loader) load(raw *rawConfig) {
 	slices.Sort(secretNames)
 	for _, secretName := range secretNames {
 		loader.configuration.Secrets = append(loader.configuration.Secrets, loader.secrets[secretName])
+	}
+}
+
+// loadListenLimits reads the connection limits and the shutdown time of
+// the proxy port.
+func (loader *loader) loadListenLimits(raw *rawListen) {
+	listen := &loader.configuration.Listen
+	listen.MaxConnections = DefaultMaxConnections
+	if raw.MaxConnections != nil {
+		listen.MaxConnections = *raw.MaxConnections
+		if listen.MaxConnections < 1 || listen.MaxConnections > maximumConnections {
+			loader.addProblem("listen.max_connections", "must be between 1 and %d", maximumConnections)
+			listen.MaxConnections = DefaultMaxConnections
+		}
+	}
+	listen.MaxConnectionsPerSource = max(listen.MaxConnections/sourceShare, 1)
+	if raw.MaxConnectionsPerSource != nil {
+		listen.MaxConnectionsPerSource = *raw.MaxConnectionsPerSource
+		if listen.MaxConnectionsPerSource < 1 || listen.MaxConnectionsPerSource > listen.MaxConnections {
+			loader.addProblem("listen.max_connections_per_source", "must be between 1 and max_connections (%d)", listen.MaxConnections)
+		}
+	}
+	listen.Shutdown = DefaultShutdownSeconds * time.Second
+	if raw.ShutdownSeconds != nil {
+		listen.Shutdown = time.Duration(*raw.ShutdownSeconds) * time.Second
+		if *raw.ShutdownSeconds < 0 || *raw.ShutdownSeconds > maximumShutdownSeconds {
+			loader.addProblem("listen.shutdown_seconds", "must be between 0 and %d", maximumShutdownSeconds)
+		}
+	}
+}
+
+// checkSourceShare warns when agents may have more requests open than one
+// source address may have connections: inbound is HTTP/1.1, so each open
+// request needs a connection of its own.
+func (loader *loader) checkSourceShare() {
+	limit := loader.configuration.Listen.MaxConnectionsPerSource
+	affected, highest := 0, 0
+	for _, agent := range loader.configuration.Agents {
+		if agent.MaxConcurrentRequests > limit {
+			affected++
+			highest = max(highest, agent.MaxConcurrentRequests)
+		}
+	}
+	if affected > 0 {
+		loader.addWarning("listen.max_connections_per_source", "%d is below max_concurrent_requests of %d agents (highest %d): "+
+			"from one source address an agent cannot have more requests open than connections", limit, affected, highest)
 	}
 }
 
