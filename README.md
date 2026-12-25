@@ -336,6 +336,8 @@ $> mise run lint
 $> mise run test
 $> mise run bench                # benchmarks and their limits, see bench/README.md
 $> mise run fuzz                 # every fuzz target for ten seconds (FUZZ_TIME=5m for longer)
+# Claude Code against a stub of the Anthropic API, through the proxy (skipped without the variable)
+$> SECRETKEEPER_TEST_CLAUDE="$(command -v claude)" mise exec -- go test -run TestClaudeCode -v ./internal/proxy/
 ```
 
 ## Build
