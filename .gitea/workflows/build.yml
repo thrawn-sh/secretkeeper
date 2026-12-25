@@ -61,6 +61,11 @@ jobs:
       - name: Race test
         run: CGO_ENABLED=1 mise exec -- go test -race ./...
 
+      # the tests above run the seeds of the fuzz targets; this tries new
+      # inputs for ten seconds per target
+      - name: Fuzz
+        run: mise exec -- sh scripts/fuzz.sh
+
       - name: Vulnerability check
         run: mise exec -- govulncheck ./...
 

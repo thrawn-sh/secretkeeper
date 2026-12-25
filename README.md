@@ -335,6 +335,7 @@ $> mise install
 $> mise run lint
 $> mise run test
 $> mise run bench                # benchmarks and their limits, see bench/README.md
+$> mise run fuzz                 # every fuzz target for ten seconds (FUZZ_TIME=5m for longer)
 ```
 
 ## Build
