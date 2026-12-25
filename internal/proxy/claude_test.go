@@ -95,8 +95,9 @@ func (stub *anthropicStub) ServeHTTP(responseWriter http.ResponseWriter, request
 //	SECRETKEEPER_TEST_CLAUDE="$(command -v claude)" go test -run TestClaudeCode ./internal/proxy/
 //
 // Claude Code gets an empty home directory and no other variable than the
-// ones below, so it finds no login of its own and talks to nothing but the
-// proxy.
+// ones below, so it finds no login of its own. HTTPS_PROXY points at the
+// proxy as well, which allows no egress here: a host the client wants
+// besides its base URL shows up as a security.egress_denied line.
 func TestClaudeCode(test *testing.T) {
 	binary := os.Getenv(claudeBinaryVariable)
 	if binary == "" {
@@ -124,6 +125,8 @@ func TestClaudeCode(test *testing.T) {
 		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "CLAUDE_CONFIG_DIR=" + filepath.Join(home, ".claude"), "TERM=dumb",
 		"ANTHROPIC_BASE_URL=" + testHarness.proxy.URL + "/https/127.0.0.1/" + upstreamPort(upstream),
 		"ANTHROPIC_API_KEY=" + testHarness.tokens["a"],
+		"HTTPS_PROXY=http://agent:" + testHarness.tokens["a"] + "@" + strings.TrimPrefix(testHarness.proxy.URL, "http://"),
+		"NO_PROXY=127.0.0.1,localhost",
 		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_TELEMETRY=1", "DISABLE_AUTOUPDATER=1", "DISABLE_ERROR_REPORTING=1",
 	}
 	output, runError := command.CombinedOutput()
@@ -161,8 +164,9 @@ func TestClaudeCode(test *testing.T) {
 	if lines := testHarness.logLines(`"event":"access.forwarded"`, `"path":"/v1/messages"`, `"status":200`, `"rule":"anthropic"`); len(lines) == 0 {
 		test.Errorf("no access line for the request:\n%s", testHarness.logs.String())
 	}
-	// What the client asked for beyond the rule is denied and logged; it is
-	// reported here, since a new version may ask for more.
+	// What the client asked for beyond the rule, on the base URL or as a
+	// tunnel to another host, is denied and logged; it is reported here,
+	// since a new version may ask for more.
 	for _, line := range testHarness.logLines(`"class":"security"`) {
 		test.Logf("security line: %s", line)
 	}

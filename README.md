@@ -161,7 +161,7 @@ secretkeeper decides what passes through it. That nothing passes around it, and 
 ## Clients
 Every client is set up the same way: its base URL is the proxy URL of the API, and the agent token takes the place of the API key. The real key exists in secretkeeper only. This serves API keys and long-lived tokens. A login the client renews itself (subscription and cloud sign-ins, AWS request signing, Google application default credentials, Microsoft Entra ID) would have to live in the agent container, which is what secretkeeper is there to avoid.
 
-Claude Code was run end to end against a stub (2.1.347). The entries for Codex CLI, OpenCode and Hermes Agent follow their documentation and were not run; check the field names against the version you use.
+Claude Code was run end to end against a stub (2.1.347): one non-interactive request, which asked for no other host than its base URL. The entries for Codex CLI, OpenCode and Hermes Agent follow their documentation and were not run; check the field names against the version you use.
 
 ```bash
 # Claude Code: sends the token as x-api-key
