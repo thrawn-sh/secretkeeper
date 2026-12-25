@@ -210,7 +210,9 @@ func (loader *loader) load(raw *rawConfig) {
 	}
 	loader.checkConflicts()
 	loader.checkShadows()
+	loader.checkNarrowerRules()
 	loader.checkEgressServiceHosts()
+	loader.checkSources()
 
 	secretNames := make([]string, 0, len(loader.secrets))
 	for secretName := range loader.secrets {
@@ -1194,6 +1196,185 @@ func (loader *loader) checkShadows() {
 		}
 	}
 }
+
+// checkNarrowerRules warns where a rule looks like an exception to a
+// broader rule of the same agent and host but is none. Below host level
+// rules only add: a request passes when any rule of the level allows it,
+// and the most specific pattern only decides which rule (and secret)
+// handles it. A narrower path with fewer methods, or a repository without
+// push, therefore leaves the rest to the broader rule.
+func (loader *loader) checkNarrowerRules() {
+	seen := map[string]bool{}
+	// One warning per narrower pattern and broader rule, whichever agent
+	// and whichever of several rules with that pattern comes first.
+	warn := func(narrow *Rule, narrowText, own string, broad *Rule, broadText, left string) {
+		key := strings.Join([]string{narrowText, broad.ID, broadText}, "\x00")
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		loader.addWarning("rules", "%s (%s) grants %s, yet %s (%s) still allows %s there: on one host a narrower rule adds to a broader one, it does not restrict it",
+			narrow.ID, narrowText, own, broad.ID, broadText, left)
+	}
+	for _, agent := range loader.configuration.Agents {
+		var rules []*Rule
+		for _, rule := range loader.configuration.Rules {
+			if rule.AllowsAgent(agent.Name) {
+				rules = append(rules, rule)
+			}
+		}
+		for _, narrow := range rules {
+			// What the agent may do on exactly a pattern of narrow comes
+			// from every rule that shares a target with it.
+			var sameTarget []*Rule
+			for _, rule := range rules {
+				if rule == narrow || targetsOverlap(rule, narrow) {
+					sameTarget = append(sameTarget, rule)
+				}
+			}
+			for _, broad := range sameTarget {
+				if broad == narrow {
+					continue
+				}
+				for _, narrowGrant := range narrow.Grants {
+					for _, broadGrant := range broad.Grants {
+						if !narrowGrant.Path.inside(broadGrant.Path) {
+							continue
+						}
+						granted := methodsOn(sameTarget, narrowGrant.Path)
+						if left := granted.missing(broadGrant); left != "" && granted.within(broadGrant) {
+							warn(narrow, narrowGrant.Path.Text, methodsOn([]*Rule{narrow}, narrowGrant.Path).String(), broad, broadGrant.Path.Text, left)
+						}
+					}
+				}
+				if narrow.Git == nil || broad.Git == nil {
+					continue
+				}
+				for _, narrowRepository := range narrow.Git.Repositories {
+					for _, broadRepository := range broad.Git.Repositories {
+						if !narrowRepository.inside(broadRepository) {
+							continue
+						}
+						fetch, push := operationsOn(sameTarget, narrowRepository)
+						broadPush := len(broad.Git.PushReferences) > 0
+						switch {
+						case fetch && !broad.Git.Fetch || push && !broadPush:
+							// the narrower rule adds an operation
+						case broad.Git.Fetch && !fetch:
+							warn(narrow, "git repos "+narrowRepository.Text, "push", broad, broadRepository.Text, "fetch")
+						case broadPush && !push:
+							warn(narrow, "git repos "+narrowRepository.Text, "fetch", broad, broadRepository.Text, "push")
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// inside reports whether the pattern is a narrower version of broad: broad
+// matches whatever it matches, and it ranks higher.
+func (pattern PathPattern) inside(broad PathPattern) bool {
+	return broad.covers(pattern) && pattern.specificity() != broad.specificity()
+}
+
+// methodSet collects the methods of grants.
+type methodSet struct {
+	anyMethod bool
+	methods   []string
+}
+
+// methodsOn returns the methods the rules grant on exactly the pattern.
+func methodsOn(rules []*Rule, pattern PathPattern) methodSet {
+	var granted methodSet
+	for _, rule := range rules {
+		for _, grant := range rule.Grants {
+			if !grant.Path.ties(pattern) || !grant.Path.covers(pattern) {
+				continue
+			}
+			granted.anyMethod = granted.anyMethod || grant.AnyMethod
+			for _, method := range grant.Methods {
+				if !slices.Contains(granted.methods, method) {
+					granted.methods = append(granted.methods, method)
+				}
+			}
+		}
+	}
+	slices.Sort(granted.methods)
+	return granted
+}
+
+// within reports whether grant allows every method of the set.
+func (set methodSet) within(grant Grant) bool {
+	if set.anyMethod {
+		return grant.AnyMethod
+	}
+	return !slices.ContainsFunc(set.methods, func(method string) bool { return !grant.AllowsMethod(method) })
+}
+
+// missing names the methods of grant that are not in the set, or "".
+func (set methodSet) missing(grant Grant) string {
+	switch {
+	case set.anyMethod:
+		return ""
+	case grant.AnyMethod:
+		return "every other method"
+	}
+	var left []string
+	for _, method := range grant.Methods {
+		if !slices.Contains(set.methods, method) {
+			left = append(left, method)
+		}
+	}
+	return strings.Join(left, ", ")
+}
+
+func (set methodSet) String() string {
+	if set.anyMethod {
+		return "every method"
+	}
+	return strings.Join(set.methods, ", ")
+}
+
+// operationsOn reports what the git rules grant on exactly the repository
+// pattern.
+func operationsOn(rules []*Rule, pattern PathPattern) (fetch, push bool) {
+	for _, rule := range rules {
+		if rule.Git == nil {
+			continue
+		}
+		for _, repository := range rule.Git.Repositories {
+			if repository.ties(pattern) && repository.covers(pattern) {
+				fetch = fetch || rule.Git.Fetch
+				push = push || len(rule.Git.PushReferences) > 0
+			}
+		}
+	}
+	return fetch, push
+}
+
+// checkSources warns about agents without sources: their token works
+// from every address that reaches the proxy, so whoever reads it (another
+// container on the same network, a log, a process list) can use it.
+func (loader *loader) checkSources() {
+	var open []string
+	for _, agent := range loader.configuration.Agents {
+		if len(agent.Sources) == 0 {
+			open = append(open, agent.Name)
+		}
+	}
+	if len(open) == 0 {
+		return
+	}
+	names := strings.Join(open[:min(len(open), maximumNamedAgents)], ", ")
+	if len(open) > maximumNamedAgents {
+		names += fmt.Sprintf(" and %d more", len(open)-maximumNamedAgents)
+	}
+	loader.addWarning("agents", "without sources, the token works from any address: %s; set sources to the address of the agent", names)
+}
+
+// maximumNamedAgents bounds the names in one warning.
+const maximumNamedAgents = 5
 
 func targetsOverlap(first, second *Rule) bool {
 	for _, firstTarget := range first.Targets {

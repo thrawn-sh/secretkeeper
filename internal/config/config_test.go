@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1166,5 +1167,167 @@ func TestListenLimits(test *testing.T) {
 		if _, parseError := parse(listen); parseError == nil || !strings.Contains(parseError.Error(), want) {
 			test.Errorf("%s: %v", listen, parseError)
 		}
+	}
+}
+
+// Below host level a narrower rule adds to a broader one. Where it looks
+// like an exception (fewer methods on a narrower path, a repository
+// without push), the request still passes through the broader rule, and
+// check says so.
+func TestNarrowerRuleWarnings(test *testing.T) {
+	configuration := mustParse(test, `services:
+  - name: api
+    agents: [personal]
+    target: https://api.example.org:443
+    secret: /run/secrets/api
+    inject: [{header: Authorization, value: "Bearer {secret}"}]
+    rules:
+      - {name: all, methods: [GET, POST, DELETE], paths: [/api/, "/repos/*/issues"]}
+      - {name: admin, methods: [GET], paths: [/api/admin/]}          # meant as "read only below admin"
+      - {name: issues, methods: [GET], paths: [/repos/acme/issues]}  # the same with a wildcard above it
+      - {name: upload, methods: [PUT], paths: [/api/files/]}         # adds a method: no exception
+      - {name: half, methods: [GET], paths: [/api/half/]}            # GET here and POST in the next rule:
+      - {name: other-half, methods: [POST], paths: [/api/half/]}     # DELETE is still left to "all"
+      - {name: whole, methods: [GET, POST, DELETE], paths: [/api/whole/]}
+  - name: open
+    agents: [personal]
+    target: https://open.example.org:443
+    inject: []
+    rules:
+      - {name: everything, methods: ["*"], paths: [/]}
+      - {name: status, methods: [GET], paths: [/status]}
+  - name: forge
+    agents: [personal]
+    target: https://git.example.org:443
+    secret: /run/secrets/forge
+    inject: [{basic: {user: agent, password: "{secret}"}}]
+    rules:
+      - {name: all, git: {repos: ["org/*"], fetch: true, push_refs: ["refs/heads/*"]}}
+      - {name: protected, git: {repos: [org/protected], fetch: true}}                      # meant as "no push here"
+      - {name: narrow-refs, git: {repos: [org/tools], fetch: true, push_refs: ["refs/heads/agent/*"]}}
+  - name: mirror
+    agents: [personal]
+    target: https://mirror.example.org:443
+    inject: []
+    rules:
+      - {name: read, git: {repos: ["org/*"], fetch: true}}
+      - {name: write, git: {repos: [org/sandbox], push_refs: ["refs/heads/*"]}}             # adds push
+  - name: other-agent                 # work's rule does not concern personal's
+    agents: [work]
+    target: https://api.example.org:443
+    inject: []
+    methods: [GET]
+    paths: [/api/admin/users]
+`)
+	warnings := strings.Join(configuration.Warnings, "\n")
+	for _, want := range []string{
+		"rules: api/admin (/api/admin/) grants GET, yet api/all (/api/) still allows DELETE, POST there: on one host a narrower rule adds to a broader one, it does not restrict it",
+		"rules: api/issues (/repos/acme/issues) grants GET, yet api/all (/repos/*/issues) still allows DELETE, POST there",
+		"rules: api/half (/api/half/) grants GET, yet api/all (/api/) still allows DELETE there",
+		"rules: open/status (/status) grants GET, yet open/everything (/) still allows every other method there",
+		"rules: forge/protected (git repos org/protected) grants fetch, yet forge/all (org/*) still allows push there",
+	} {
+		if !strings.Contains(warnings, want) {
+			test.Errorf("missing warning %q in:\n%s", want, warnings)
+		}
+	}
+	if count := strings.Count(warnings, "it does not restrict it"); count != 5 {
+		test.Errorf("%d warnings of this kind, want 5:\n%s", count, warnings)
+	}
+	for _, unwanted := range []string{"api/upload", "api/whole", "api/other-half", "forge/narrow-refs", "mirror/", "other-agent"} {
+		if strings.Contains(warnings, unwanted) {
+			test.Errorf("warning about %s:\n%s", unwanted, warnings)
+		}
+	}
+
+	// What the warnings say is what Match does.
+	for _, testCase := range []struct{ method, proxyPath, rule string }{
+		{"GET", "/https/api.example.org/443/api/admin/users", "api/admin"},
+		{"POST", "/https/api.example.org/443/api/admin/users", "api/all"},
+		{"DELETE", "/https/api.example.org/443/repos/acme/issues", "api/all"},
+		{"DELETE", "/https/api.example.org/443/api/half/x", "api/all"},
+		{"POST", "/https/open.example.org/443/status", "open/everything"},
+		{"GET", "/https/git.example.org/443/org/protected.git/info/refs?service=git-upload-pack", "forge/protected"},
+		{"GET", "/https/git.example.org/443/org/protected.git/info/refs?service=git-receive-pack", "forge/all"},
+		{"POST", "/https/git.example.org/443/org/protected.git/git-receive-pack", "forge/all"},
+		// A rule that has the operation itself decides: its refs apply.
+		{"POST", "/https/git.example.org/443/org/tools.git/git-receive-pack", "forge/narrow-refs"},
+	} {
+		match, deny := configuration.Match(makeRequest("personal", testCase.method, testCase.proxyPath))
+		if match == nil || match.Rule.ID != testCase.rule {
+			test.Errorf("%s %s: %v %q, want %s", testCase.method, testCase.proxyPath, match, deny, testCase.rule)
+		}
+	}
+}
+
+func TestPatternCovers(test *testing.T) {
+	parse := func(text string, encodedSlash bool) PathPattern {
+		pattern, parseError := parsePathPattern(text)
+		if parseError != nil {
+			test.Fatalf("%s: %v", text, parseError)
+		}
+		pattern.EncodedSlash = encodedSlash
+		return pattern
+	}
+	for _, testCase := range []struct {
+		broad, narrow string
+		want          bool
+	}{
+		{"/", "/a", true},
+		{"/", "/a/", true},
+		{"/", "/", true},
+		{"/a/", "/a/b", true},
+		{"/a/", "/a/b/", true},
+		{"/a/", "/a/*/c", true},
+		{"/a/", "/a", false}, // a prefix does not match its own path
+		{"/a/", "/b/c", false},
+		{"/a/b/", "/a/", false},
+		{"/a/*", "/a/b", true},
+		{"/a/*", "/a/*", true},
+		{"/a/b", "/a/*", false},
+		{"/a/*", "/a/b/c", false},
+		{"/a/*", "/a/b/", false},
+		{"/a/*/c", "/a/b/c", true},
+		{"/a/*/c", "/a/b/d", false},
+		{"/a/*/", "/a/b/c", true},
+		{"/a/*", "/a/b%2Fc", false}, // "*" does not take an encoded slash
+		{"/a/%2A", "/a/*", false},   // a literal asterisk is not a wildcard
+	} {
+		if got := parse(testCase.broad, false).covers(parse(testCase.narrow, false)); got != testCase.want {
+			test.Errorf("%s covers %s = %v, want %v", testCase.broad, testCase.narrow, got, testCase.want)
+		}
+	}
+	if !parse("/a/*", true).covers(parse("/a/b%2Fc", false)) {
+		test.Error("with allow_encoded_slash, * takes a segment with an encoded slash")
+	}
+	if parse("/a/*", false).covers(parse("/a/*", true)) {
+		test.Error("a wildcard that takes encoded slashes matches more than one that does not")
+	}
+}
+
+func TestAgentsWithoutSources(test *testing.T) {
+	warnings := strings.Join(mustParse(test, sample).Warnings, "\n")
+	if !strings.Contains(warnings, "agents: without sources, the token works from any address: personal; set sources to the address of the agent") {
+		test.Errorf("warnings: %s", warnings)
+	}
+	var document strings.Builder
+	document.WriteString("version: 1\nagents:\n")
+	for index, name := range []string{"personal", "work", "extra1", "extra2", "extra3", "extra4", "extra5", "extra6"} {
+		document.WriteString("  " + name + ": {token_sha256: \"" + strings.Repeat(strconv.Itoa(index), 64) + "\"}\n")
+	}
+	document.WriteString(sample)
+	configuration, loadError := Parse([]byte(document.String()), "/etc/secretkeeper", fakeOptions())
+	if loadError != nil {
+		test.Fatal(loadError)
+	}
+	if warnings = strings.Join(configuration.Warnings, "\n"); !strings.Contains(warnings, "any address: extra1, extra2, extra3, extra4, extra5 and 3 more;") {
+		test.Errorf("many agents: %s", warnings)
+	}
+	bound := strings.ReplaceAll(header, `"}`, `", sources: [10.0.0.10]}`)
+	if configuration, loadError = Parse([]byte(bound+sample), "/etc/secretkeeper", fakeOptions()); loadError != nil {
+		test.Fatal(loadError)
+	}
+	if strings.Contains(strings.Join(configuration.Warnings, "\n"), "without sources") {
+		test.Errorf("every agent has sources: %v", configuration.Warnings)
 	}
 }

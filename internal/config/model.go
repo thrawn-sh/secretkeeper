@@ -340,6 +340,41 @@ func (pattern PathPattern) ties(other PathPattern) bool {
 	return true
 }
 
+// covers reports whether the pattern matches every path that narrow
+// matches.
+func (pattern PathPattern) covers(narrow PathPattern) bool {
+	count := len(pattern.Segments)
+	switch {
+	case pattern.Prefix && narrow.Prefix:
+		if len(narrow.Segments) < count {
+			return false
+		}
+	case pattern.Prefix:
+		if len(narrow.Segments) <= count {
+			return false
+		}
+	case narrow.Prefix || len(narrow.Segments) != count:
+		return false
+	}
+	for index := range count {
+		switch {
+		case !pattern.wildcard(index):
+			if narrow.wildcard(index) || narrow.Segments[index] != pattern.Segments[index] {
+				return false
+			}
+		case pattern.EncodedSlash:
+			// "*" takes any segment
+		case narrow.wildcard(index):
+			if narrow.EncodedSlash {
+				return false
+			}
+		case strings.ContainsAny(narrow.Segments[index], "/\\"):
+			return false
+		}
+	}
+	return true
+}
+
 // Git holds smart-HTTP permissions.
 type Git struct {
 	// Repositories are exact patterns over the repository segments: the

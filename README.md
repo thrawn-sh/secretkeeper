@@ -33,7 +33,7 @@ version: 1
 agents:
   dev:
     token_sha256: "3f…"
-    sources: [10.89.1.10]             # optional: the agent container's address
+    sources: [10.89.1.10]             # the agent container's address; without it the token works from anywhere
     max_concurrent_requests: 32       # optional, default 64
 services:
   - name: anthropic
@@ -55,7 +55,7 @@ http://<proxy>/<scheme>/<host>/<port>/<path>?<query>
 ```
 `scheme` is `https` or `wss` (`http`/`ws` only without secrets), the port is mandatory. Before matching, the target is normalized; anything ambiguous is rejected rather than cleaned up: userinfo, percent-encoded host characters, non-canonical IPs (`127.1`), dot segments (also encoded, `%2e%2e`), empty segments, ports with leading zeros. The query is forwarded unchanged.
 
-The agent token is accepted in `Proxy-Authorization` (`Bearer`, or `Basic` with the token as user or password), `x-api-key` or `Authorization`, in this order. The header that carried it is removed, and every header value containing something shaped like a `skp_` token is dropped before forwarding. Tokens the agent writes into the query or body are not touched.
+The agent token is accepted in `Proxy-Authorization` (`Bearer`, or `Basic` with the token as user or password), `x-api-key` or `Authorization`, in this order. With `sources`, an agent's token only works from those addresses (`security.source_mismatch` otherwise); `check` warns about agents without it, because the token then works for whoever reads it. The header that carried it is removed, and every header value containing something shaped like a `skp_` token is dropped before forwarding. Tokens the agent writes into the query or body are not touched.
 
 Method and path override headers (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`, `X-Original-URL`, `X-Rewrite-URL`) are removed, because some upstream frameworks would apply them after the rule check. `Upgrade` is only allowed as `websocket` on `ws`/`wss` targets.
 
@@ -94,6 +94,8 @@ Global: `version`, `listen`, `log`, `agents`, `egress`. Everything about a servi
 **Paths.** A trailing `/` makes a prefix (`/api/v1/` matches everything below, not `/api/v1` itself), `*` matches exactly one segment (`%2A` is a literal asterisk). Paths are matched decoded, segment by segment; `%2F` stays inside its segment and reaches the upstream unchanged. An upstream that decodes the path sees it as a separator, so `*` does not match a segment with `%2F` or `%5C` unless the rule sets `allow_encoded_slash: true`. Requests with bytes in the path that Go would escape again (`{`, `|`, `"`, space, non-ASCII) are refused: they could turn `%2F` into `/` on the way out. Git requests are recognized also behind an encoded slash (`repo.git%2Fgit-receive-pack`) and at the host root.
 
 **Precedence.** Matching has two steps. First the host: among the agent's rules whose target matches (scheme, port, host), only the most specific host level counts: exact host before `*` before `**`, then more fixed labels (`**.eu.example.com` before `**.example.com`). Then the path: among the rules of that level, the most specific path or repository pattern wins. A host with rules of its own is decided by them alone; a wildcard rule never adds methods, paths or a different secret to it. With `api.example.com` allowing `GET /v1/` and `**.example.com` allowing more, a `DELETE` on `api.example.com` is denied (`reason: host_shadowed`). Rules of other agents never shadow. `secretkeeper check` lists every such shadowing as a warning. Two rules that could match one request equally (same agent and target, equally specific path or repository patterns that overlap, such as `/repos/*/issues` and `/repos/acme/*`, with overlapping methods) are a load error.
+
+**Hosts shadow, paths do not.** Below the host level, rules only add: a request passes when any rule of that host level allows it, and the most specific pattern only decides which rule, and so which secret, handles a request that several allow. A narrower path with fewer methods, or a repository pattern without `push_refs`, takes nothing away from a broader rule on the same host. With `org/*` (fetch and push) and `org/protected` (fetch only), a push to `org/protected` passes through the first rule. To keep something out, do not grant it broadly: list the paths or repositories that may be written. The refs of a push are the one thing the most specific rule limits, because a rule that allows pushing at all decides alone: with `org/*` (`refs/heads/*`) and `org/tools` (`refs/heads/agent/*`), pushes to `org/tools` are held to the second list. `secretkeeper check` warns about every narrower rule that looks like an exception and is none.
 
 **Inject.**
 
