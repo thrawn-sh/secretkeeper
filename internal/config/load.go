@@ -119,6 +119,19 @@ func (loader *loader) resolvePath(filePath string) string {
 	return filepath.Join(loader.baseDirectory, filePath)
 }
 
+// checkMetricsToken refuses a metrics token that is also an agent token:
+// that agent could read the metrics.
+func (loader *loader) checkMetricsToken() {
+	if !loader.configuration.Listen.HasMetricsTokenHash {
+		return
+	}
+	for _, agent := range loader.configuration.Agents {
+		if agent.TokenHash == loader.configuration.Listen.MetricsTokenHash {
+			loader.addProblem("listen.metrics_token_sha256", "same token as agent %s", agent.Name)
+		}
+	}
+}
+
 func validName(name string) bool {
 	if name == "" || len(name) > 64 {
 		return false
@@ -148,6 +161,15 @@ func (loader *loader) load(raw *rawConfig) {
 	if raw.Listen.Health != nil {
 		loader.configuration.Listen.Health = *raw.Listen.Health
 	}
+	if raw.Listen.MetricsTokenSHA256 != "" {
+		hash, decodeError := hex.DecodeString(raw.Listen.MetricsTokenSHA256)
+		if decodeError != nil || len(hash) != 32 {
+			loader.addProblem("listen.metrics_token_sha256", "must be 64 hex digits (secretkeeper token prints it)")
+		} else {
+			copy(loader.configuration.Listen.MetricsTokenHash[:], hash)
+			loader.configuration.Listen.HasMetricsTokenHash = true
+		}
+	}
 	switch raw.Log.Level {
 	case "", "error", "warn", "info", "debug":
 	default:
@@ -161,6 +183,7 @@ func (loader *loader) load(raw *rawConfig) {
 	loader.configuration.Log = Log(raw.Log)
 
 	loader.loadAgents(raw.Agents)
+	loader.checkMetricsToken()
 	loader.loadEgress(raw.Egress)
 
 	if len(raw.Services) == 0 {

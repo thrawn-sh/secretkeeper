@@ -318,6 +318,8 @@ func TestLoadChecks(test *testing.T) {
 `), "git repos"},
 		{strings.Replace(header, hashWork, hashPersonal, 1) + "services: []", "same token"},
 		{strings.Replace(header, hashWork, "xyz", 1) + "services: []", "64 hex digits"},
+		{header + "listen: {metrics_token_sha256: xyz}\nservices: []", "listen.metrics_token_sha256: must be 64 hex digits"},
+		{header + "listen: {metrics_token_sha256: \"" + hashWork + "\"}\nservices: []", "listen.metrics_token_sha256: same token as agent work"},
 	}
 	for _, testCase := range testCases {
 		if got := parseErrorText(test, testCase.document); !strings.Contains(got, testCase.want) {
@@ -812,5 +814,16 @@ func TestSchemeAndPortValidation(test *testing.T) {
 	configuration := mustParse(test, "egress:\n  allow: [\"a.example.com:1\", \"b.example.com:65535\"]\n"+sample)
 	if !configuration.EgressAllowed("a.example.com", 1) || !configuration.EgressAllowed("b.example.com", 65535) || configuration.EgressAllowed("a.example.com", 443) {
 		test.Fatal("explicit egress ports")
+	}
+}
+
+func TestMetricsToken(test *testing.T) {
+	const metricsHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	configuration := mustParse(test, "listen: {health: \"127.0.0.1:9090\", metrics_token_sha256: \""+metricsHash+"\"}\n"+sample)
+	if !configuration.Listen.HasMetricsTokenHash || configuration.Listen.MetricsTokenHash[0] != 0x01 || configuration.Listen.MetricsTokenHash[31] != 0xef {
+		test.Fatalf("metrics token hash: %+v", configuration.Listen)
+	}
+	if mustParse(test, sample).Listen.HasMetricsTokenHash {
+		test.Fatal("metrics token without configuration")
 	}
 }

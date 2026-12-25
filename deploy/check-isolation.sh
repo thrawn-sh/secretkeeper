@@ -237,11 +237,12 @@ if in_agent getent hosts host.containers.internal >/dev/null 2>&1; then
   check_not "host.containers.internal: no HTTP" in_agent curl -s -m 3 --noproxy '*' -o /dev/null http://host.containers.internal/
 fi
 check "no container engine socket" in_agent sh -c '! ls /run/podman/podman.sock /var/run/docker.sock /run/docker.sock /run/user/*/podman/podman.sock 2>/dev/null | grep -q .'
-if [ "$(status_from "$agent" "http://$proxy_ip:9090/metrics")" = 200 ]; then
-  result WARN "health port reachable from the agent: /metrics shows agent, rule and secret names (listen.health: 127.0.0.1:9090 if nothing scrapes it)"
-else
-  result PASS "health port not reachable from the agent"
-fi
+case "$(status_from "$agent" "http://$proxy_ip:9090/metrics")" in
+  200) result FAIL "agent reads /metrics without a token" ;;
+  401) result PASS "/metrics refuses the agent (401); the health port is still reachable, keep it out of the agent network if nothing scrapes it" ;;
+  *) result PASS "health port not reachable from the agent" ;;
+esac
+check "/metrics refuses the agent token" test "$(status_from "$agent" -H "Authorization: Bearer $token" "http://$proxy_ip:9090/metrics")" != 200
 
 echo "== bypass: through the proxy"
 for target in "$gateway_ip:22" "169.254.169.254:80" "$proxy_ip:9090" "127.0.0.1:9090" "[::1]:9090" "localtest.me:9090"; do

@@ -154,3 +154,19 @@ func isBase64URLCharacter(character byte) bool {
 	return character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z' ||
 		character >= '0' && character <= '9' || character == '-' || character == '_'
 }
+
+// BearerMatches reports whether an Authorization value is "Bearer
+// <token>" with a well-formed token whose SHA-256 is hash, compared in
+// constant time.
+func BearerMatches(authorization string, hash [32]byte) bool {
+	scheme, token, hasSpace := strings.Cut(strings.TrimSpace(authorization), " ")
+	if !hasSpace || !strings.EqualFold(scheme, "bearer") {
+		return false
+	}
+	token = strings.TrimSpace(token)
+	if !wellFormed(token) {
+		return false
+	}
+	digest := sha256.Sum256([]byte(token))
+	return subtle.ConstantTimeCompare(digest[:], hash[:]) == 1
+}

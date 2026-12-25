@@ -28,6 +28,8 @@ type rawConfig struct {
 type rawListen struct {
 	Proxy  *string `yaml:"proxy"`
 	Health *string `yaml:"health"`
+
+	MetricsTokenSHA256 string `yaml:"metrics_token_sha256"`
 }
 
 type rawLog struct {

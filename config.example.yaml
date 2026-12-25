@@ -13,6 +13,8 @@ version: 1
 listen:
   proxy: 0.0.0.0:8080
   health: 0.0.0.0:9090
+  # /metrics answers loopback only; other clients (Prometheus) send this token as Bearer.
+  # metrics_token_sha256: "<sha256 of the metrics token, secretkeeper token>"
 
 log:
   level: info                     # error | warn | info | debug (access/security stay on)

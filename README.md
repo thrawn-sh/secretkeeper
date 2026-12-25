@@ -194,6 +194,7 @@ One JSON line per event on stdout (`LOG_FORMAT=text` for development). Every lin
 | `security.upgrade_denied` | security | `Upgrade` other than `websocket` on a `ws`/`wss` target |
 | `security.git_ref_denied` | security | push to a ref that is not allowed (`ref` is logged) |
 | `security.egress_denied` | security | `CONNECT` denied (`bad_port`, `bad_host`, `not_allowed`, `service_host`, `private_target`) or tunnel closed after the ClientHello (`not_tls`, `sni_mismatch`, `ech`, with `server_name`) |
+| `security.metrics_denied` | security | `/metrics` refused (`no_metrics_token`, `missing_token`, `bad_token`, with `source`) |
 | `security.secret_redacted` | security | a secret value was masked in a response (`secret` name and `location`) |
 | `security.log_redacted` | security | the final pass removed a secret from a log line: a bug, please report |
 | `security.deny_suppressed` | security | repeated denials summarized |
@@ -207,7 +208,7 @@ One JSON line per event on stdout (`LOG_FORMAT=text` for development). Every lin
 **Fail-closed:** if a `security` line cannot be written, the request gets a 503; while the log is not writable, nothing is forwarded.
 
 ## Endpoints
-The health listener (`listen.health`, default `:9090`) serves `/healthz`, `/readyz` (not ready while the audit log cannot be written, the proxy then refuses every request) and `/metrics` (Prometheus text format: requests by agent, rule and status, denials by reason, redactions, open streams and tunnels). Do not expose it to agents.
+The health listener (`listen.health`, default `:9090`) serves `/healthz`, `/readyz` (not ready while the audit log cannot be written, the proxy then refuses every request) and `/metrics` (Prometheus text format: requests by agent, rule and status, denials by reason, redactions, open streams and tunnels). `/metrics` names agents, rules and secrets (never values), so it answers only loopback without a token. Anything else needs `Authorization: Bearer <token>` with the token whose hash is `listen.metrics_token_sha256` (create it with `secretkeeper token`; it must not be an agent token); without that setting, only loopback gets metrics. Refusals are 401 and logged as `security.metrics_denied`. `/healthz` and `/readyz` stay open for probes. For Prometheus: `authorization: {credentials_file: /run/secrets/secretkeeper-metrics}`. Better still, keep the port out of the agent network.
 
 ## Container
 ```sh

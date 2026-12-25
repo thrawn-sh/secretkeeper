@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"syscall"
@@ -166,7 +167,7 @@ func commandServe(arguments []string, standardError io.Writer) int {
 			return 1
 		}
 		healthServer = &http.Server{
-			Handler:           healthHandler(logger, metricsRegistry),
+			Handler:           healthHandler(logger, metricsRegistry, configuration.Listen),
 			ReadHeaderTimeout: 5 * time.Second,
 			ErrorLog:          log.New(io.Discard, "", 0),
 		}
@@ -234,7 +235,7 @@ func logLoaded(logger *logging.Logger, configuration *config.Config) {
 		slog.Int("rules", len(configuration.Rules)), slog.Int("secrets", len(configuration.Secrets)))
 }
 
-func healthHandler(logger *logging.Logger, metricsRegistry *metrics.Registry) http.Handler {
+func healthHandler(logger *logging.Logger, metricsRegistry *metrics.Registry, listen config.Listen) http.Handler {
 	serveMux := http.NewServeMux()
 	serveMux.HandleFunc("GET /healthz", func(responseWriter http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(responseWriter, "ok\n")
@@ -248,11 +249,49 @@ func healthHandler(logger *logging.Logger, metricsRegistry *metrics.Registry) ht
 		}
 		_, _ = io.WriteString(responseWriter, "ready\n")
 	})
-	serveMux.HandleFunc("GET /metrics", func(responseWriter http.ResponseWriter, _ *http.Request) {
+	serveMux.HandleFunc("GET /metrics", func(responseWriter http.ResponseWriter, request *http.Request) {
+		if reason := metricsDenial(request, listen); reason != "" {
+			key := "metrics|" + remoteAddress(request) + "|" + reason
+			if logger.AllowDenial(key, slog.String("reason", reason)) {
+				_ = logger.Log(logging.Security, slog.LevelWarn, "security.metrics_denied", "metrics refused",
+					slog.String("source", remoteAddress(request)), slog.String("reason", reason))
+			}
+			responseWriter.Header().Set("WWW-Authenticate", `Bearer realm="secretkeeper-metrics"`)
+			http.Error(responseWriter, "metrics need a token from outside loopback", http.StatusUnauthorized)
+			return
+		}
 		responseWriter.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		_, _ = metricsRegistry.WriteTo(responseWriter)
 	})
 	return serveMux
+}
+
+// metricsDenial returns why a /metrics request is refused, or "".
+// Loopback always gets metrics; anything else needs the metrics token
+// as "Authorization: Bearer <token>". /healthz and /readyz stay open for
+// probes: they show nothing but the state.
+func metricsDenial(request *http.Request, listen config.Listen) string {
+	if remote, parseError := netip.ParseAddrPort(request.RemoteAddr); parseError == nil && remote.Addr().Unmap().IsLoopback() {
+		return ""
+	}
+	authorization := request.Header.Get("Authorization")
+	switch {
+	case !listen.HasMetricsTokenHash:
+		return "no_metrics_token"
+	case authorization == "":
+		return "missing_token"
+	case !auth.BearerMatches(authorization, listen.MetricsTokenHash):
+		return "bad_token"
+	}
+	return ""
+}
+
+// remoteAddress is the client IP of a request, without the port.
+func remoteAddress(request *http.Request) string {
+	if remote, parseError := netip.ParseAddrPort(request.RemoteAddr); parseError == nil {
+		return remote.Addr().Unmap().String()
+	}
+	return request.RemoteAddr
 }
 
 // commandHealth asks the readiness endpoint; the image has no shell or curl.

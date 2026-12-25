@@ -32,6 +32,11 @@ type Config struct {
 type Listen struct {
 	Proxy  string
 	Health string
+	// MetricsTokenHash is the SHA-256 of the token /metrics wants from
+	// clients that are not on loopback. Without it, only loopback gets
+	// metrics.
+	MetricsTokenHash    [32]byte
+	HasMetricsTokenHash bool
 }
 
 // Log holds the logging defaults from the file (environment wins).

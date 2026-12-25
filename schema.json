@@ -13,7 +13,8 @@
       "additionalProperties": false,
       "properties": {
         "proxy": { "type": "string", "description": "host:port of the proxy (default :8080)" },
-        "health": { "type": "string", "description": "host:port for /healthz, /readyz, /metrics (default :9090, empty disables)" }
+        "health": { "type": "string", "description": "host:port for /healthz, /readyz, /metrics (default :9090, empty disables)" },
+        "metrics_token_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "SHA-256 of the token (secretkeeper token) that /metrics wants as Bearer from clients not on loopback; without it only loopback gets metrics" }
       }
     },
     "log": {
