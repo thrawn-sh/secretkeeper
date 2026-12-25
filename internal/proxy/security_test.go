@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"log"
@@ -13,6 +14,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -290,5 +293,105 @@ func TestUpstreamTLSAlert(test *testing.T) {
 	logs := testHarness.logs.String()
 	if response.StatusCode != http.StatusBadGateway || !strings.Contains(logs, `"event":"upstream.tls_failed"`) || !strings.Contains(logs, `"reason":"alert_`) {
 		test.Fatalf("status %d: %s", response.StatusCode, logs)
+	}
+}
+
+// rawChunks sends one GET through the proxy on a connection of its own and
+// returns the sizes of the HTTP chunks of the response, and the body.
+func rawChunks(test *testing.T, testHarness *harness, requestTarget string) ([]int, string) {
+	test.Helper()
+	proxyAddress, _ := url.Parse(testHarness.proxy.URL)
+	connection, dialError := (&net.Dialer{}).DialContext(test.Context(), "tcp", proxyAddress.Host)
+	if dialError != nil {
+		test.Fatal(dialError)
+	}
+	defer func() { _ = connection.Close() }()
+	_, _ = fmt.Fprintf(connection, "GET %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: Bearer %s\r\nConnection: close\r\n\r\n",
+		requestTarget, proxyAddress.Host, testHarness.tokens["a"])
+	reader := bufio.NewReader(connection)
+	chunked := false
+	for {
+		line, readError := reader.ReadString('\n')
+		if readError != nil {
+			test.Fatalf("headers: %v", readError)
+		}
+		if strings.EqualFold(strings.TrimSpace(line), "Transfer-Encoding: chunked") {
+			chunked = true
+		}
+		if line == "\r\n" {
+			break
+		}
+	}
+	if !chunked {
+		test.Fatal("response is not chunked")
+	}
+	var sizes []int
+	var body strings.Builder
+	for {
+		line, readError := reader.ReadString('\n')
+		if readError != nil {
+			test.Fatalf("chunk size: %v", readError)
+		}
+		size, parseError := strconv.ParseInt(strings.TrimSpace(line), 16, 32)
+		if parseError != nil {
+			test.Fatalf("chunk size %q: %v", line, parseError)
+		}
+		if size == 0 {
+			return sizes, body.String()
+		}
+		data := make([]byte, size+2) // the chunk and its CRLF
+		if _, readError := io.ReadFull(reader, data); readError != nil {
+			test.Fatalf("chunk: %v", readError)
+		}
+		sizes = append(sizes, int(size))
+		body.Write(data[:size])
+	}
+}
+
+// The way a response is cut into chunks must not depend on whether its end
+// could be the start of a secret. Otherwise an agent that gets text of its
+// choice returned could confirm a guess at a secret piece by piece, also
+// for the secrets of other agents: every response is scanned for all.
+func TestChunkSizesIndependentOfSecrets(test *testing.T) {
+	files, roots := tlsUpstream(test, http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
+		responseWriter.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(responseWriter, request.URL.Query().Get("before")+request.URL.Query().Get("end"))
+	}), false)
+	port := upstreamPort(files)
+	testHarness := newHarness(test, fmt.Sprintf(`services:
+  - name: other
+    agents: [b]
+    target: https://127.0.0.1:1
+    secret: /run/secrets/other
+    inject:
+      - header: Authorization
+        value: "Bearer {secret}"
+    methods: [GET]
+    paths: [/]
+  - name: files
+    agents: [a]
+    target: https://127.0.0.1:%s
+    private_cidrs: [127.0.0.1/32]
+    inject: []
+    methods: [GET]
+    paths: [/]
+`, port), harnessOptions{roots: roots})
+	value := canary + "-other" // a secret agent "a" has no rule for
+	for _, encoded := range []string{value, hex.EncodeToString([]byte(value))} {
+		for _, length := range []int{1, len(encoded) / 2, len(encoded) - 1} {
+			for _, before := range []string{"", "line\n", strings.Repeat("x", 300)} {
+				sizes := func(end string) []int {
+					chunkSizes, body := rawChunks(test, testHarness, "/https/127.0.0.1/"+port+"/raw?before="+url.QueryEscape(before)+"&end="+url.QueryEscape(end))
+					if body != before+end {
+						test.Fatalf("body %q, want %q", body, before+end)
+					}
+					return chunkSizes
+				}
+				withStart, without := sizes(encoded[:length]), sizes(strings.Repeat("~", length))
+				if !slices.Equal(withStart, without) {
+					test.Errorf("%d bytes after %q: chunks of %v when the body ends like a secret, %v otherwise", length, before, withStart, without)
+				}
+			}
+		}
 	}
 }

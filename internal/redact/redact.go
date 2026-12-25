@@ -30,6 +30,11 @@ type pattern struct {
 type Set struct {
 	patterns      []pattern // longest first
 	maximumLength int
+	// window is how much of an unfinished line a Reader holds back: at
+	// least one byte less than the longest pattern.
+	window int
+	// lineBreaks is set when a pattern contains "\n".
+	lineBreaks bool
 }
 
 // Marker returns the replacement text for a secret name.
@@ -165,7 +170,9 @@ func (setBuilder *builder) build() *Set {
 	for index := range patterns {
 		patterns[index].lower = strings.ToLower(string(patterns[index].bytes))
 		set.maximumLength = max(set.maximumLength, len(patterns[index].bytes))
+		set.lineBreaks = set.lineBreaks || bytes.IndexByte(patterns[index].bytes, '\n') >= 0
 	}
+	set.window = (set.maximumLength + holdBackStep - 1) / holdBackStep * holdBackStep
 	return set
 }
 
@@ -255,40 +262,71 @@ func (set *Set) ReplaceString(value string) (string, Counts) {
 	return string(output), counts
 }
 
-// carryLength returns the length of the longest suffix of data that is a
-// proper prefix of a pattern: those bytes must wait for the next read.
-func (set *Set) carryLength(data []byte) int {
-	for length := min(len(data), set.maximumLength-1); length > 0; length-- {
-		tail := data[len(data)-length:]
-		for _, candidate := range set.patterns {
-			if len(candidate.bytes) > length && bytes.HasPrefix(candidate.bytes, tail) {
-				return length
-			}
-		}
+// holdBackStep is what the hold-back window is rounded up to, so that its
+// size says little about the length of the longest secret.
+const holdBackStep = 64
+
+// holdBack returns how many trailing bytes of data wait for the next read,
+// because a match could still begin in them.
+//
+// The number depends only on line breaks and lengths, never on whether the
+// bytes look like the start of a secret. A hold-back that follows the
+// content shows in the sizes of the chunks the agent receives, and an agent
+// that can get text of its choice returned could confirm a guess byte by
+// byte.
+//
+// No pattern contains a line break (the loader refuses CR and LF in
+// secrets, and no encoding adds one), so everything up to the last "\n" is
+// final. Of an unfinished last line a fixed window is kept. A set with a
+// line break in a pattern (not loadable, but possible through secret.New)
+// keeps the window whatever the line breaks.
+func (set *Set) holdBack(data []byte) int {
+	unfinished := len(data)
+	if !set.lineBreaks {
+		unfinished -= bytes.LastIndexByte(data, '\n') + 1
 	}
-	return 0
+	return min(unfinished, set.window)
 }
 
-// Reader masks matches in a stream. Bytes are held back only while they
-// could be the start of a match, so streams (SSE) are not delayed.
+// Reader masks matches in a stream. Complete lines pass at once, so
+// line-based streams (SSE, NDJSON) are not delayed; the end of an
+// unfinished line waits for the next read (see holdBack).
 type Reader struct {
-	source     io.ReadCloser
-	set        *Set
-	readBuffer *[]byte // nil after Close
-	pending    []byte
-	carry      []byte
-	endOfFile  bool
-	counts     Counts
-	done       func(Counts)
+	source io.ReadCloser
+	set    *Set
+	// buffer starts with the held-back bytes; the source is read into the
+	// rest. It is nil after Close.
+	buffer []byte
+	pooled *[]byte // buffer's entry in readBuffers, nil when it has its own
+	// pending is what Read hands out next, carry what waits for the next
+	// read of the source. Both point into buffer, or into the result of a
+	// Replace that found a match.
+	pending   []byte
+	carry     []byte
+	endOfFile bool
+	counts    Counts
+	done      func(Counts)
 }
+
+// readSize is the size of a pooled read buffer.
+const readSize = 32 << 10
 
 // readBuffers are shared by readers; a reader holds one until Close.
-var readBuffers = sync.Pool{New: func() any { buffer := make([]byte, 32<<10); return &buffer }}
+var readBuffers = sync.Pool{New: func() any { buffer := make([]byte, readSize); return &buffer }}
 
 // NewReader wraps source; done is called once with the match counts at
 // EOF or Close.
 func NewReader(source io.ReadCloser, set *Set, done func(Counts)) *Reader {
-	return &Reader{source: source, set: set, readBuffer: readBuffers.Get().(*[]byte), counts: Counts{}, done: done}
+	reader := &Reader{source: source, set: set, counts: Counts{}, done: done}
+	if set.window > readSize/2 {
+		// A very long secret: its window would leave too little room in a
+		// pooled buffer.
+		reader.buffer = make([]byte, set.window+readSize)
+		return reader
+	}
+	reader.pooled = readBuffers.Get().(*[]byte)
+	reader.buffer = *reader.pooled
+	return reader
 }
 
 func (reader *Reader) finish() {
@@ -309,22 +347,19 @@ func (reader *Reader) Read(destination []byte) (int, error) {
 			reader.finish()
 			return 0, io.EOF
 		}
-		if reader.readBuffer == nil {
+		if reader.buffer == nil {
 			return 0, io.ErrClosedPipe
 		}
-		readCount, readError := reader.source.Read(*reader.readBuffer)
+		// pending is drained, so nothing in the buffer is needed but the
+		// carry: it moves to the front and the source is read behind it.
+		held := copy(reader.buffer, reader.carry)
+		reader.carry = reader.buffer[:held]
+		readCount, readError := reader.source.Read(reader.buffer[held:])
 		if readCount > 0 {
-			// pending is drained before the next read, so data may point
-			// into the read buffer; only a carry needs a copy.
-			data := (*reader.readBuffer)[:readCount]
-			if len(reader.carry) > 0 {
-				data = append(reader.carry, data...)
-			}
-			output, counts := reader.set.Replace(data)
+			output, counts := reader.set.Replace(reader.buffer[:held+readCount])
 			reader.counts.add(counts)
-			carried := reader.set.carryLength(output)
-			reader.pending = output[:len(output)-carried]
-			reader.carry = append([]byte(nil), output[len(output)-carried:]...)
+			released := len(output) - reader.set.holdBack(output)
+			reader.pending, reader.carry = output[:released], output[released:]
 		}
 		if readError != nil {
 			if readError != io.EOF {
@@ -341,10 +376,10 @@ func (reader *Reader) Read(destination []byte) (int, error) {
 // Close closes the source and returns the read buffer to the pool.
 func (reader *Reader) Close() error {
 	reader.finish()
-	if reader.readBuffer != nil {
-		readBuffers.Put(reader.readBuffer)
-		reader.readBuffer, reader.pending = nil, nil
+	if reader.pooled != nil {
+		readBuffers.Put(reader.pooled)
 	}
+	reader.pooled, reader.buffer, reader.pending, reader.carry = nil, nil, nil, nil
 	return reader.source.Close()
 }
 

@@ -6,8 +6,10 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"io"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -180,4 +182,131 @@ func (source *fixed) Read(destination []byte) (int, error) {
 	copy(destination, source.data[:count])
 	source.data = source.data[count:]
 	return count, nil
+}
+
+// readSizes returns the size of every read a reader delivers when its
+// source hands over the given chunks one by one.
+func readSizes(test *testing.T, set *Set, chunks ...string) []int {
+	test.Helper()
+	pipeReader, pipeWriter := io.Pipe()
+	go func() {
+		for _, chunk := range chunks {
+			_, _ = pipeWriter.Write([]byte(chunk))
+		}
+		_ = pipeWriter.Close()
+	}()
+	reader := NewReader(pipeReader, set, nil)
+	defer func() { _ = reader.Close() }()
+	var sizes []int
+	buffer := make([]byte, 1<<16)
+	for {
+		count, readError := reader.Read(buffer)
+		if count > 0 {
+			sizes = append(sizes, count)
+		}
+		if readError != nil {
+			if !errors.Is(readError, io.EOF) {
+				test.Fatal(readError)
+			}
+			return sizes
+		}
+	}
+}
+
+// How a body is cut into reads must not show whether its end looks like
+// the start of a secret: the agent sees these sizes as HTTP chunks.
+func TestHoldBackIgnoresContent(test *testing.T) {
+	set := canarySet()
+	encoded := hex.EncodeToString([]byte(canary))
+	for _, start := range []string{canary[:1], canary[:7], canary[:len(canary)-1], encoded[:9], encoded[:len(encoded)-1]} {
+		unrelated := strings.Repeat("~", len(start))
+		for _, shape := range [][2]string{
+			{"", ""},
+			{"line\n", ""},
+			{"line\nmore ", ""},
+			{strings.Repeat("x", 500), ""},
+			{"line\n", "tail\n"},
+			{"", " and the rest of the line\n"},
+		} {
+			withStart := readSizes(test, set, shape[0]+start, shape[1])
+			without := readSizes(test, set, shape[0]+unrelated, shape[1])
+			if !slices.Equal(withStart, without) {
+				test.Errorf("%q + %q: reads of %v when the chunk ends like a secret, %v otherwise", shape[0], shape[1], withStart, without)
+			}
+		}
+	}
+}
+
+func TestHoldBack(test *testing.T) {
+	set := canarySet()
+	if set.window < set.maximumLength-1 || set.window%holdBackStep != 0 {
+		test.Fatalf("window %d for patterns up to %d bytes", set.window, set.maximumLength)
+	}
+	long := strings.Repeat("x", 3*set.window)
+	for _, testCase := range []struct {
+		data string
+		want int
+	}{
+		{"", 0},
+		{"line\n", 0},
+		{"data: x\n\n", 0},
+		{"line\nrest", 4},
+		{"rest", 4},
+		{long, set.window},
+		{"line\n" + long, set.window},
+		{long + "\n", 0},
+	} {
+		if got := set.holdBack([]byte(testCase.data)); got != testCase.want {
+			test.Errorf("holdBack of %d bytes: %d, want %d", len(testCase.data), got, testCase.want)
+		}
+	}
+	if empty := NewSet(nil); empty.holdBack([]byte("rest")) != 0 {
+		test.Error("an empty set holds bytes back")
+	}
+}
+
+// A value with a line break cannot be loaded, but a set built from one
+// must still find it across reads.
+func TestReaderValueWithLineBreak(test *testing.T) {
+	value := "first-half-of-it\nsecond-half-of-it"
+	set := NewSet([]*secret.Value{secret.New("api", []byte(value))})
+	if !set.lineBreaks {
+		test.Fatal("line break in a pattern not noticed")
+	}
+	input := "before\n" + value + "\nafter"
+	for step := 1; step <= len(input); step++ {
+		got, counts := readAll(test, set, &fixed{data: []byte(input), step: step})
+		if got != "before\n[REDACTED:api]\nafter" || counts["api"] != 1 {
+			test.Fatalf("step %d: %q %v", step, got, counts)
+		}
+	}
+}
+
+// A secret longer than half a pooled buffer gets a buffer of its own.
+func TestReaderLongValue(test *testing.T) {
+	value := strings.Repeat("0123456789abcdef", readSize/16)
+	set := NewSet([]*secret.Value{secret.New("long", []byte(value))})
+	if set.window <= readSize/2 {
+		test.Fatalf("window %d fits a pooled buffer, the test needs a longer value", set.window)
+	}
+	input := "before " + value + " between " + hex.EncodeToString([]byte(value)) + " after"
+	for _, step := range []int{1 << 20, readSize, 4096, 333} {
+		got, counts := readAll(test, set, &fixed{data: []byte(input), step: step})
+		if got != "before [REDACTED:long] between [REDACTED:long] after" || counts["long"] != 2 {
+			test.Fatalf("step %d: %d bytes, %v", step, len(got), counts)
+		}
+	}
+}
+
+// Read after Close returns no data, also when bytes were still held back.
+func TestReaderClosed(test *testing.T) {
+	reader := NewReader(io.NopCloser(strings.NewReader("no line end")), canarySet(), nil)
+	buffer := make([]byte, 4)
+	if _, readError := reader.Read(buffer); readError != nil {
+		test.Fatal(readError)
+	}
+	_ = reader.Close()
+	if count, readError := reader.Read(make([]byte, 100)); count != 0 || readError == nil {
+		test.Fatalf("read after close: %d %v", count, readError)
+	}
 }
