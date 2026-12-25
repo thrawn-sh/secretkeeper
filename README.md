@@ -134,6 +134,7 @@ Push options (`git push -o …`) are refused unless the rule lists them in `push
 - Scanning streams: everything up to the last line break is passed on at once, so line-based streams (SSE, NDJSON) are not delayed. The end of an unfinished line waits for the next data or the end of the body: a secret could continue there. How much waits depends only on line breaks and lengths, never on whether the bytes look like a secret; otherwise the sizes of the chunks would tell the agent how much of a guess was right.
 - On rules that inject a secret, `Set-Cookie` is removed unless the rule lists it in `forward_credentials`.
 - Informational responses (`100`, `103`) are not passed on; their headers would bypass the masking. WebSocket frames after `101` are not scanned.
+- Responses have no total timeout, streams may run for hours. The upstream gets 15 minutes for the response header and may be silent for 15 minutes in the middle of a body; then the response is cut (`upstream.timeout`, `reason: idle`) and the agent's slot is free again. A WebSocket without traffic in either direction for 5 minutes is closed, like a tunnel.
 - The proxy never follows redirects itself.
 
 ## Limits: what the upstream can leak
@@ -221,7 +222,7 @@ One JSON line per event on stdout (`LOG_FORMAT=text` for development). Every lin
 | `security.log_redacted` | security | the final pass removed a secret from a log line: a bug, please report |
 | `security.deny_suppressed` | security | repeated denials summarized |
 | `security.log_recovered` | security | the log is writable again after a write error |
-| `upstream.tls_failed` / `timeout` / `failed` / `bad_response` / `canceled` | upstream | upstream problems, reduced to a `reason` code |
+| `upstream.tls_failed` / `timeout` / `failed` / `bad_response` / `canceled` | upstream | upstream problems, reduced to a `reason` code (`timeout` with `reason: idle`: the upstream was silent in the middle of a response for too long) |
 | `config.loaded` / `config.warning` | config | configuration active, non-fatal findings |
 | `lifecycle.started` / `stopping` / `stopped` | lifecycle | start and stop; on a stop signal no new connections are accepted, open requests get up to `listen.shutdown_seconds` (default 10), then streams, tunnels and WebSockets are closed and each still writes its access line |
 

@@ -8,6 +8,7 @@ package proxy
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,9 +58,30 @@ type Options struct {
 	// ClientHelloTimeout replaces how long a tunnel waits for the
 	// client's TLS ClientHello (tests); zero means 10 seconds.
 	ClientHelloTimeout time.Duration
-	// TunnelIdleTimeout replaces how long a tunnel may be idle (tests);
-	// zero means 5 minutes.
+	// TunnelIdleTimeout replaces how long a tunnel or WebSocket may be
+	// idle (tests); zero means 5 minutes.
 	TunnelIdleTimeout time.Duration
+	// ResponseIdleTimeout replaces how long an upstream may stay silent in
+	// the middle of a response body (tests); zero means 15 minutes.
+	ResponseIdleTimeout time.Duration
+}
+
+// tunnelIdleTimeout is how long a tunnel or WebSocket may be without
+// traffic in either direction.
+func (server *Server) tunnelIdleTimeout() time.Duration {
+	if server.options.TunnelIdleTimeout > 0 {
+		return server.options.TunnelIdleTimeout
+	}
+	return defaultTunnelIdleTimeout
+}
+
+// responseIdleTimeout is how long an upstream may stay silent in the
+// middle of a response body.
+func (server *Server) responseIdleTimeout() time.Duration {
+	if server.options.ResponseIdleTimeout > 0 {
+		return server.options.ResponseIdleTimeout
+	}
+	return responseIdleTimeout
 }
 
 // Server is the proxy handler for one configuration, fixed at New.
@@ -130,6 +153,8 @@ type requestDetails struct {
 	requestBody          *countingReader
 	responseRecorder     *recorder
 	denied               bool
+	// cancelUpstream ends the upstream request (idle timeout).
+	cancelUpstream context.CancelCauseFunc
 }
 
 func (details *requestDetails) attributes() []slog.Attr {
@@ -211,7 +236,7 @@ func (server *Server) ServeHTTP(responseWriter http.ResponseWriter, request *htt
 	server.connections.handlers.Add(1)
 	defer server.connections.handlers.Add(-1)
 	details := &requestDetails{requestID: logging.NewRequestID(), start: time.Now(), method: request.Method}
-	details.responseRecorder = &recorder{ResponseWriter: responseWriter, connections: &server.connections}
+	details.responseRecorder = &recorder{ResponseWriter: responseWriter, connections: &server.connections, idleTimeout: server.tunnelIdleTimeout()}
 	details.requestBody = &countingReader{source: request.Body}
 	request.Body = details.requestBody
 	responseWriter = details.responseRecorder
@@ -534,7 +559,12 @@ func (server *Server) forward(responseWriter http.ResponseWriter, request *http.
 			server.upstreamError(errorResponseWriter, details, upstreamFailure)
 		},
 	}
-	reverseProxy.ServeHTTP(responseWriter, request)
+	// The upstream request ends with the client's, or when the upstream
+	// stays silent in the middle of the body (see idleBody).
+	upstreamContext, cancelUpstream := context.WithCancelCause(request.Context())
+	defer cancelUpstream(nil)
+	details.cancelUpstream = cancelUpstream
+	reverseProxy.ServeHTTP(responseWriter, request.WithContext(upstreamContext))
 }
 
 // copyBuffers are the 32 KiB copy buffers of ReverseProxy and tunnels.
@@ -558,6 +588,7 @@ type recorder struct {
 	bytes       int64
 	connections *connectionTracker
 	hijacked    *countingConnection // WebSocket after 101
+	idleTimeout time.Duration       // of the WebSocket
 }
 
 // Hijack hands ReverseProxy the connection for a WebSocket, counted for
@@ -567,7 +598,8 @@ func (responseRecorder *recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) 
 	if hijackError != nil {
 		return nil, nil, hijackError
 	}
-	counted := &countingConnection{Conn: connection, connections: responseRecorder.connections}
+	counted := &countingConnection{Conn: connection, connections: responseRecorder.connections, idleTimeout: responseRecorder.idleTimeout}
+	counted.activity.touch()
 	if !responseRecorder.connections.track(counted) {
 		_ = connection.Close()
 		return nil, nil, net.ErrClosed
@@ -576,22 +608,38 @@ func (responseRecorder *recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) 
 	return counted, readWriter, nil
 }
 
-// countingConnection counts the bytes of a hijacked connection.
+// countingConnection is the agent's side of a WebSocket: it counts the
+// bytes and ends the connection when neither direction carried anything
+// for idleTimeout, like a tunnel (it holds a slot of the agent).
 type countingConnection struct {
 	net.Conn
 	connections   *connectionTracker
 	read, written atomic.Int64
+	activity      tunnelActivity
+	idleTimeout   time.Duration
 }
 
 func (connection *countingConnection) Read(buffer []byte) (int, error) {
-	count, readError := connection.Conn.Read(buffer)
-	connection.read.Add(int64(count))
-	return count, readError
+	for {
+		_ = connection.SetReadDeadline(time.Now().Add(connection.idleTimeout))
+		count, readError := connection.Conn.Read(buffer)
+		connection.read.Add(int64(count))
+		if count > 0 {
+			connection.activity.touch()
+		}
+		if count == 0 && errors.Is(readError, os.ErrDeadlineExceeded) && connection.activity.idleFor() < connection.idleTimeout {
+			continue // the upstream was sending meanwhile
+		}
+		return count, readError
+	}
 }
 
 func (connection *countingConnection) Write(data []byte) (int, error) {
 	count, writeError := connection.Conn.Write(data)
 	connection.written.Add(int64(count))
+	if count > 0 {
+		connection.activity.touch()
+	}
 	return count, writeError
 }
 

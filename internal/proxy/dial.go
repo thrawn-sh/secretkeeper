@@ -105,6 +105,9 @@ const (
 	dialTimeout           = 10 * time.Second
 	tlsTimeout            = 10 * time.Second
 	responseHeaderTimeout = 15 * time.Minute // LLM requests without streaming are slow
+	// A stream has no total timeout. An upstream that stays silent in the
+	// middle of a body for as long as it may take for the header is gone.
+	responseIdleTimeout   = responseHeaderTimeout
 	idleConnectionTimeout = 90 * time.Second
 )
 

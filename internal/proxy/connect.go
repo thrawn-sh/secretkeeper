@@ -144,10 +144,7 @@ func (server *Server) serveConnect(responseWriter http.ResponseWriter, request *
 	server.metrics.Tunnels.Add(1)
 	defer server.metrics.Tunnels.Add(-1)
 
-	idleTimeout := server.options.TunnelIdleTimeout
-	if idleTimeout <= 0 {
-		idleTimeout = defaultTunnelIdleTimeout
-	}
+	idleTimeout := server.tunnelIdleTimeout()
 	activity := &tunnelActivity{}
 	activity.touch()
 	var waitGroup sync.WaitGroup
@@ -179,8 +176,8 @@ func (server *Server) serveConnect(responseWriter http.ResponseWriter, request *
 	waitGroup.Wait()
 }
 
-// defaultTunnelIdleTimeout closes a tunnel without traffic in either
-// direction: it holds a slot of max_concurrent_requests.
+// defaultTunnelIdleTimeout closes a tunnel or WebSocket without traffic in
+// either direction: it holds a slot of max_concurrent_requests.
 const defaultTunnelIdleTimeout = 5 * time.Minute
 
 // tunnelActivity is the time of the last byte in either direction.

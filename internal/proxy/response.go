@@ -18,6 +18,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"code.shadowhunt.de/open-source/secretkeeper/internal/config"
 	"code.shadowhunt.de/open-source/secretkeeper/internal/hostmatch"
@@ -48,6 +50,9 @@ func (server *Server) modifyResponse(response *http.Response, state *configurati
 		if server.logger.Log(logging.Access, slog.LevelInfo, "access.websocket_opened", "WebSocket open", details.attributes()...) != nil {
 			return errorLogUnavailable
 		}
+	}
+	if response.StatusCode != http.StatusSwitchingProtocols {
+		response.Body = server.newIdleBody(response.Body, details)
 	}
 	runtime.credentials.dropSetCookie(response.Header)
 	for _, headerName := range []string{"Location", "Content-Location"} {
@@ -96,6 +101,54 @@ func (server *Server) modifyResponse(response *http.Response, state *configurati
 	response.Header.Del("Digest")
 	response.ContentLength = -1
 	return nil
+}
+
+// errorUpstreamIdle is the cause of a request that idleBody ended.
+var errorUpstreamIdle = errors.New("upstream idle")
+
+// idleBody ends a response whose upstream stays silent in the middle of
+// the body. Streams have no total timeout, so without it a stalled
+// upstream holds a slot of the agent and a connection for as long as the
+// client waits. Every byte re-arms the timer; when it fires, the upstream
+// request is cancelled, which ends the blocked read.
+type idleBody struct {
+	source  io.ReadCloser
+	timeout time.Duration
+	timer   *time.Timer
+	done    atomic.Bool
+}
+
+func (server *Server) newIdleBody(source io.ReadCloser, details *requestDetails) *idleBody {
+	body := &idleBody{source: source, timeout: server.responseIdleTimeout()}
+	body.timer = time.AfterFunc(body.timeout, func() {
+		if body.done.Load() {
+			return
+		}
+		_ = server.logger.Log(logging.Upstream, slog.LevelWarn, "upstream.timeout", "upstream silent in the middle of a response",
+			append(details.attributes(), slog.String("reason", "idle"))...)
+		details.cancelUpstream(errorUpstreamIdle)
+	})
+	return body
+}
+
+func (body *idleBody) Read(data []byte) (int, error) {
+	count, readError := body.source.Read(data)
+	if readError != nil {
+		body.stop()
+	} else if count > 0 {
+		body.timer.Reset(body.timeout)
+	}
+	return count, readError
+}
+
+func (body *idleBody) Close() error {
+	body.stop()
+	return body.source.Close()
+}
+
+func (body *idleBody) stop() {
+	body.done.Store(true)
+	body.timer.Stop()
 }
 
 // trailerRedactingBody calls finish once, at the end of the body or on
