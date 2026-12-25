@@ -239,7 +239,7 @@ fi
 check "no container engine socket" in_agent sh -c '! ls /run/podman/podman.sock /var/run/docker.sock /run/docker.sock /run/user/*/podman/podman.sock 2>/dev/null | grep -q .'
 case "$(status_from "$agent" "http://$proxy_ip:9090/metrics")" in
   200) result FAIL "agent reads /metrics without a token" ;;
-  401) result PASS "/metrics refuses the agent (401); the health port is still reachable, keep it out of the agent network if nothing scrapes it" ;;
+  401) result PASS "/metrics refuses the agent (401)" ;;
   *) result PASS "health port not reachable from the agent" ;;
 esac
 check "/metrics refuses the agent token" test "$(status_from "$agent" -H "Authorization: Bearer $token" "http://$proxy_ip:9090/metrics")" != 200
