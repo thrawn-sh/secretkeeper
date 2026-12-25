@@ -76,9 +76,14 @@ agents:
 
 # Each service is one self-contained block: target, secret, injection, rules.
 # Rules inherit agents, target(s), inject, private_cidrs, rewrite_responses, log_path,
-# broad_secret, allow_encoded_slash from their service and may override any of them.
+# broad_secret, allow_encoded_slash, forward_credentials from their service and may override
+# any of them.
 # paths: trailing "/" = prefix, "*" = exactly one path segment; "*" never matches a segment
 # with %2F unless allow_encoded_slash: true (GitLab /projects/group%2Fproject).
+# A rule that injects a secret forwards that credential only: Authorization, Cookie and other
+# token or key headers and query parameters of the client are dropped, and so is Set-Cookie
+# in the response. Exceptions per rule: forward_credentials: [Cookie, Set-Cookie, "?key"]
+# (README, "Credentials of the client").
 services:
 
   # ── LLM APIs (simple form: the service itself is the only rule) ──────────

@@ -30,6 +30,7 @@ func New() *Registry {
 	registry.declare("secretkeeper_denied_total", "counter", "Denied requests by reason.")
 	registry.declare("secretkeeper_tunnels_total", "counter", "Finished CONNECT tunnels by agent.")
 	registry.declare("secretkeeper_redacted_total", "counter", "Secret values masked in responses, by secret name.")
+	registry.declare("secretkeeper_credentials_dropped_total", "counter", "Requests with client credentials that a rule with a secret did not forward, by agent and rule.")
 	return registry
 }
 

@@ -80,8 +80,9 @@ Global: `version`, `listen`, `log`, `agents`, `egress`. Everything about a servi
 | `log_path` | ✓ | ✓ | `full` (default) or `prefix`: log only the matched pattern |
 | `broad_secret` | ✓ | ✓ | required for `**` targets that inject a secret |
 | `allow_encoded_slash` | ✓ | ✓ | let `*` in paths match a segment with `%2F`/`%5C` (GitLab `projects/group%2Fproject`) |
+| `forward_credentials` | ✓ | ✓ | credentials of the client that pass although the rule injects a secret, see "Credentials of the client" |
 
-¹ Simple form: a service without `rules` can carry `methods`/`paths`/`git` itself and is its own only rule. Rules inherit `agents`, `target(s)`, `inject`, `private_cidrs`, `ca_file`, `rewrite_responses`, `log_path`, `broad_secret` and `allow_encoded_slash` from their service.
+¹ Simple form: a service without `rules` can carry `methods`/`paths`/`git` itself and is its own only rule. Rules inherit `agents`, `target(s)`, `inject`, `private_cidrs`, `ca_file`, `rewrite_responses`, `log_path`, `broad_secret`, `allow_encoded_slash` and `forward_credentials` from their service.
 
 **Strict loading.** YAML 1.2 values only (`yes`/`no`/`on`/`off` must be quoted), unknown fields, anchors, aliases, tags, merge keys, duplicate keys and keys without a value (`inject:`; write `inject: []`) are errors, and so is a service without any grant. `TRACE` and `TRACK` are not allowed in `methods` and never forwarded: they echo the injected secret back. Any problem rejects the whole file, and secretkeeper does not start.
 
@@ -102,6 +103,14 @@ Global: `version`, `listen`, `log`, `agents`, `egress`. Everything about a servi
 
 Never into request bodies or websocket frames: on hosts where the agent writes content (issues, comments), that would publish the token.
 
+**Credentials of the client.** A rule that injects a secret sends that credential and no other. Which of two credentials counts is up to the upstream; where the client's own wins, the allowed host leads into an account the rule never meant, and the access line still names the rule. So on such a rule these are removed before forwarding:
+- request headers named `Authorization`, `Cookie`, `X-Registry-Auth`, `X-JFrog-Art-Api`, `Ocp-Apim-Subscription-Key`, `X-Functions-Key` or `DD-Application-Key`, and every header whose name contains `token`, `api-key`, `apikey`, `api_key`, `x-auth-`, `secret`, `password`, `passwd` or `credential` (`Private-Token`, `X-Api-Key`, `X-Goog-Api-Key`, `X-Auth-Token`, …);
+- the query parameters `access_token`, `private_token`, `job_token`, `token`, `auth_token`, `oauth_token`, `api_key`, `apikey`, `api-key`, `key`, `password`, `client_secret`, `sig`, `X-Amz-Signature`, `X-Amz-Security-Token` and `X-Goog-Signature` (whole names, any case: `page_token` stays);
+- entries of `Sec-WebSocket-Protocol` longer than 40 characters (tokens such as `bearer.<token>`; protocol names are shorter);
+- `Set-Cookie` in the response: a session opened with the injected secret is a credential secretkeeper does not know and cannot mask later.
+
+What the rule injects itself is not affected. `forward_credentials` lists what passes anyway: header names, `?name` for a query parameter, `Set-Cookie` for cookies of the upstream, for example `forward_credentials: [Cookie, Set-Cookie, "?key"]`. Each request with something dropped is logged as `security.credential_dropped` with the names, never the values. Rules without a secret forward everything. The request body is not inspected: an upstream that also reads credentials from form or JSON fields (GitLab accepts `private_token` there) still gets them.
+
 **git.** `GET …/info/refs?service=git-upload-pack` and `POST …/git-upload-pack` need `fetch: true`; pushes need a matching `push_refs` entry for every ref the push updates (read from the pkt-lines at the start of the body). Smart-HTTP requests are only ever allowed by `git` rules, never by a broad `methods`/`paths` rule. Force pushes are not detected; use branch protection on the forge for that.
 
 **Egress (fallback, off by default).** `CONNECT` tunnels without secrets for tools that only know `HTTPS_PROXY`. Without an `egress` block, or with `default: deny` (the default) and no `allow` list, every `CONNECT` is refused. A tunnel stays TLS end to end, so secretkeeper only sees and checks host and port: no path rules, no URL in the log, any data can leave to an allowed host, and an allowed host on a CDN can front for other sites on it (the HTTP `Host` inside TLS is not visible). Keep the allow list short, avoid big CDN domains, and prefer the proxy URL form wherever a client takes a base URL and writes no URLs into files (package managers are the exception, see "Package managers"). `default: allow` is an open door and warns at load. Patterns like `target` hosts, port 443 unless given (`example.com:8443`). Always denied: private addresses and hosts that have a service rule, which must use the proxy URL form. **The tunnel carries only TLS to the named host:** before a byte goes upstream, secretkeeper reads the client's first message (at most 10 s, 64 KiB). It must be a TLS ClientHello whose server name (SNI) is the `CONNECT` host; for an IP target the SNI is empty. Otherwise the tunnel is closed after the `200`: `not_tls` (SSH, plain HTTP, silence), `sni_mismatch` (domain fronting, a tunnel to one host used for another), `ech` (Encrypted ClientHello with an outer name that is not the host, which hides the real name). An ECH extension with the host as outer name (GREASE, or ECH whose public name is the host) passes. This checks the name the client asks for, not the data inside. A tunnel without traffic in either direction for 5 minutes is closed: it holds a slot of `max_concurrent_requests`.
@@ -116,6 +125,7 @@ Never into request bodies or websocket frames: on hosts where the agent writes c
 - Absolute and root-relative URLs in `Location`, `Content-Location` and `Link` are rewritten into proxy form when one of the agent's rules reaches the target; injected query parameters are removed from them.
 - Every response is scanned for every loaded secret, also on rules without a secret, in several encodings (raw, base64, base64url, hex, URL and JSON escaping, and `user:password` of basic auth); matches are replaced with `[REDACTED:<name>]`. This covers header values, header names (such headers are dropped), trailers and bodies of every type except known binary ones (git packs, images, audio, video, fonts, archives, PDF, container layers); `application/octet-stream`, unknown, missing and repeated content types are scanned. The proxy asks the upstream for gzip, decompresses it and sends the body decoded; a scanned body with another encoding is refused. `Range` and `If-Range` are not forwarded, so a secret cannot be fetched in pieces shorter than a pattern.
 - Scanning streams: everything up to the last line break is passed on at once, so line-based streams (SSE, NDJSON) are not delayed. The end of an unfinished line waits for the next data or the end of the body: a secret could continue there. How much waits depends only on line breaks and lengths, never on whether the bytes look like a secret; otherwise the sizes of the chunks would tell the agent how much of a guess was right.
+- On rules that inject a secret, `Set-Cookie` is removed unless the rule lists it in `forward_credentials`.
 - Informational responses (`100`, `103`) are not passed on; their headers would bypass the masking. WebSocket frames after `101` are not scanned.
 - The proxy never follows redirects itself.
 
@@ -180,7 +190,7 @@ One JSON line per event on stdout (`LOG_FORMAT=text` for development). Every lin
 | `config` | load, warnings | info |
 | `lifecycle` | start, stop | info |
 
-`LOG_LEVEL` (or `log.level`) sets the global level, `LOG_LEVEL_<CLASS>` one class. `access` and `security` are the audit trail and cannot be raised above their default. Repeated identical denials (same agent, target and reason) are summarized after 10 per minute as `security.deny_suppressed`.
+`LOG_LEVEL` (or `log.level`) sets the global level, `LOG_LEVEL_<CLASS>` one class. `access` and `security` are the audit trail and cannot be raised above their default. Repeated identical denials (same agent, target and reason) and repeated `security.credential_dropped` lines (same agent and rule) are summarized after 10 per minute as `security.deny_suppressed`.
 
 | Event | Class | Meaning |
 |---|---|---|
@@ -195,6 +205,7 @@ One JSON line per event on stdout (`LOG_FORMAT=text` for development). Every lin
 | `security.plain_with_secret` | security | secret over `http`/`ws` |
 | `security.upgrade_denied` | security | `Upgrade` other than `websocket` on a `ws`/`wss` target |
 | `security.git_ref_denied` | security | push to a ref that is not allowed (`ref` is logged) |
+| `security.credential_dropped` | security | the client sent credentials of its own to a rule that injects a secret; they were not forwarded (`names`, `count`) |
 | `security.egress_denied` | security | `CONNECT` denied (`bad_port`, `bad_host`, `not_allowed`, `service_host`, `private_target`) or tunnel closed after the ClientHello (`not_tls`, `sni_mismatch`, `ech`, with `server_name`) |
 | `security.metrics_denied` | security | `/metrics` refused (`no_metrics_token`, `missing_token`, `bad_token`, with `source`) |
 | `security.secret_redacted` | security | a secret value was masked in a response (`secret` name and `location`) |
@@ -210,7 +221,7 @@ One JSON line per event on stdout (`LOG_FORMAT=text` for development). Every lin
 **Fail-closed:** if a `security` line cannot be written, the request gets a 503; while the log is not writable, nothing is forwarded.
 
 ## Endpoints
-The health listener (`listen.health`, default `:9090`) serves `/healthz`, `/readyz` (not ready while the audit log cannot be written, the proxy then refuses every request) and `/metrics` (Prometheus text format: requests by agent, rule and status, denials by reason, redactions, open streams and tunnels). `/metrics` names agents, rules and secrets (never values), so it answers only loopback without a token. Anything else needs `Authorization: Bearer <token>` with the token whose hash is `listen.metrics_token_sha256` (create it with `secretkeeper token`; it must not be an agent token); without that setting, only loopback gets metrics. Refusals are 401 and logged as `security.metrics_denied`. `/healthz` and `/readyz` stay open for probes. For Prometheus: `authorization: {credentials_file: /run/secrets/secretkeeper-metrics}`.
+The health listener (`listen.health`, default `:9090`) serves `/healthz`, `/readyz` (not ready while the audit log cannot be written, the proxy then refuses every request) and `/metrics` (Prometheus text format: requests by agent, rule and status, denials by reason, redactions, dropped client credentials, open streams and tunnels). `/metrics` names agents, rules and secrets (never values), so it answers only loopback without a token. Anything else needs `Authorization: Bearer <token>` with the token whose hash is `listen.metrics_token_sha256` (create it with `secretkeeper token`; it must not be an agent token); without that setting, only loopback gets metrics. Refusals are 401 and logged as `security.metrics_denied`. `/healthz` and `/readyz` stay open for probes. For Prometheus: `authorization: {credentials_file: /run/secrets/secretkeeper-metrics}`.
 
 ## Container
 ```sh

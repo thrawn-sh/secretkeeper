@@ -115,7 +115,20 @@ type Rule struct {
 	BroadSecret      bool
 	// AllowEncodedSlash lets "*" in paths match %2F/%5C (PathPattern).
 	AllowEncodedSlash bool
-	agentSet          map[string]bool
+	// ForwardCredentials lists the client credentials that pass although
+	// the rule injects a secret.
+	ForwardCredentials ForwardCredentials
+	agentSet           map[string]bool
+}
+
+// ForwardCredentials are the exceptions of a rule that injects a secret:
+// such a rule drops credentials the client adds itself (request headers
+// like Authorization and Cookie, query parameters like access_token) and
+// cookies the upstream sets, except the ones listed here.
+type ForwardCredentials struct {
+	Headers   []string // canonical request header names
+	Query     []string // query parameter names, lower case
+	SetCookie bool     // Set-Cookie of the upstream reaches the agent
 }
 
 // AllowsAgent reports whether the agent may use the rule.

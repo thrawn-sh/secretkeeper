@@ -84,6 +84,7 @@ type ruleRuntime struct {
 	transport     *http.Transport
 	redaction     *redact.Set
 	injectedQuery []string // injected query parameters
+	credentials   credentialPolicy
 }
 
 // New returns a Server for configuration. A changed configuration needs
@@ -108,6 +109,7 @@ func New(logger *logging.Logger, registry *metrics.Registry, configuration *conf
 			transport:     newTransport(rule, server.ownAddresses, options.RootCAs),
 			redaction:     redaction,
 			injectedQuery: injectedQuery(rule),
+			credentials:   newCredentialPolicy(rule),
 		}
 	}
 	server.state = state
@@ -322,6 +324,22 @@ func (server *Server) logDenial(details *requestDetails, status int, event, reas
 	return status, reason
 }
 
+// maximumReportedNames bounds the names in one security.credential_dropped
+// line; the agent chooses them.
+const maximumReportedNames = 10
+
+// reportDroppedCredentials logs which credentials of the client a rule
+// with a secret did not forward: the names, never the values. Repeats are
+// summarized like denials.
+func (server *Server) reportDroppedCredentials(details *requestDetails, names []string) error {
+	server.metrics.Increment("secretkeeper_credentials_dropped_total", "agent", details.agent, "rule", details.rule)
+	if !server.logger.AllowDenial(details.agent+"|"+details.rule+"|credential_dropped", slog.String("agent", details.agent), slog.String("rule", details.rule), slog.String("reason", "credential_dropped")) {
+		return nil
+	}
+	attributes := append(details.attributes(), slog.Any("names", names[:min(len(names), maximumReportedNames)]), slog.Int("count", len(names)))
+	return server.logger.Log(logging.Security, slog.LevelWarn, "security.credential_dropped", "credential of the client not forwarded, the rule injects its own", attributes...)
+}
+
 func publicMessage(status int) string {
 	switch status {
 	case http.StatusProxyAuthRequired:
@@ -352,6 +370,12 @@ func (server *Server) forward(responseWriter http.ResponseWriter, request *http.
 	server.metrics.Streams.Add(1)
 	defer server.metrics.Streams.Add(-1)
 	var upstreamStart time.Time
+	dropHeaders, subprotocols, forwardedQuery, dropped := runtime.credentials.clientCredentials(request.Header, requestTarget.RawQuery, tokenHeader)
+	if len(dropped) > 0 && server.reportDroppedCredentials(details, dropped) != nil {
+		// Fail-closed, as for every security line that cannot be written.
+		writeErrorResponse(responseWriter, http.StatusServiceUnavailable, "log_unavailable", publicMessage(http.StatusServiceUnavailable))
+		return
+	}
 
 	defer func() {
 		panicValue := recover()
@@ -391,7 +415,7 @@ func (server *Server) forward(responseWriter http.ResponseWriter, request *http.
 				Host:     requestTarget.Authority(),
 				Path:     requestTarget.Path,
 				RawPath:  requestTarget.RawPath,
-				RawQuery: requestTarget.RawQuery,
+				RawQuery: forwardedQuery,
 			}
 			outgoing.Host = requestTarget.HostHeader()
 			for name := range outgoing.Header {
@@ -404,6 +428,12 @@ func (server *Server) forward(responseWriter http.ResponseWriter, request *http.
 				outgoing.Header.Del(overrideHeader)
 			}
 			auth.StripTokens(outgoing.Header)
+			for _, name := range dropHeaders {
+				outgoing.Header.Del(name)
+			}
+			if len(subprotocols) > 0 {
+				outgoing.Header.Set(subprotocolHeader, strings.Join(subprotocols, ", "))
+			}
 			inject(outgoing, rule)
 			if !runtime.redaction.Empty() {
 				// The body is scanned: gzip is the only encoding unpacked,

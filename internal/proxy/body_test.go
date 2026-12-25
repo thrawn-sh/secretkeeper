@@ -51,7 +51,8 @@ func (handler *recordingHandler) recorded() []recordedRequest {
 func TestAgentPlaceholdersAreNotExpanded(test *testing.T) {
 	recorder := &recordingHandler{}
 	upstream, roots := tlsUpstream(test, recorder, true)
-	testHarness := newHarness(test, basicService(upstreamPort(upstream), ""), harnessOptions{roots: roots})
+	// Cookie is a credential header: the rule lets it through for this test.
+	testHarness := newHarness(test, basicService(upstreamPort(upstream), "    forward_credentials: [Cookie]"), harnessOptions{roots: roots})
 
 	const placeholders = "{secret} {secret.up} {SECRET} %7Bsecret%7D {{secret}}"
 	const rawQuery = "q={secret}&encoded=%7Bsecret%7D"

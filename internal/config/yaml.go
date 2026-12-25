@@ -51,20 +51,21 @@ type rawEgress struct {
 
 // rawCommon holds the fields shared by services and rules.
 type rawCommon struct {
-	Name              string       `yaml:"name"`
-	Agents            *[]string    `yaml:"agents"`
-	Target            *string      `yaml:"target"`
-	Targets           *[]string    `yaml:"targets"`
-	Inject            *[]rawInject `yaml:"inject"`
-	PrivateCIDRs      *[]string    `yaml:"private_cidrs"`
-	CAFile            *string      `yaml:"ca_file"`
-	Methods           *[]string    `yaml:"methods"`
-	Paths             *[]string    `yaml:"paths"`
-	Git               *rawGit      `yaml:"git"`
-	RewriteResponses  *bool        `yaml:"rewrite_responses"`
-	LogPath           *string      `yaml:"log_path"`
-	BroadSecret       *bool        `yaml:"broad_secret"`
-	AllowEncodedSlash *bool        `yaml:"allow_encoded_slash"`
+	Name               string       `yaml:"name"`
+	Agents             *[]string    `yaml:"agents"`
+	Target             *string      `yaml:"target"`
+	Targets            *[]string    `yaml:"targets"`
+	Inject             *[]rawInject `yaml:"inject"`
+	PrivateCIDRs       *[]string    `yaml:"private_cidrs"`
+	CAFile             *string      `yaml:"ca_file"`
+	Methods            *[]string    `yaml:"methods"`
+	Paths              *[]string    `yaml:"paths"`
+	Git                *rawGit      `yaml:"git"`
+	RewriteResponses   *bool        `yaml:"rewrite_responses"`
+	LogPath            *string      `yaml:"log_path"`
+	BroadSecret        *bool        `yaml:"broad_secret"`
+	AllowEncodedSlash  *bool        `yaml:"allow_encoded_slash"`
+	ForwardCredentials *[]string    `yaml:"forward_credentials"`
 }
 
 type rawService struct {

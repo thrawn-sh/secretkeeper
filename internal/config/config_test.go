@@ -916,3 +916,53 @@ func TestConflictsBetweenPatterns(test *testing.T) {
 		mustParse(test, strings.TrimPrefix(twoRules(testCase.first, testCase.second), header))
 	}
 }
+
+func TestForwardCredentials(test *testing.T) {
+	configuration := mustParse(test, `services:
+  - name: api
+    agents: [personal]
+    target: https://api.example.com:443
+    secret: /run/secrets/api
+    inject: [{header: Authorization, value: "Bearer {secret}"}]
+    forward_credentials: [cookie, "?Key"]
+    rules:
+      - name: inherited
+        methods: [GET]
+        paths: [/a/]
+      - name: own
+        forward_credentials: [X-Session-Token, Set-Cookie, "?page_token"]
+        methods: [GET]
+        paths: [/b/]
+      - name: none
+        forward_credentials: []
+        methods: [GET]
+        paths: [/c/]
+`)
+	inherited, own, none := configuration.Rules[0].ForwardCredentials, configuration.Rules[1].ForwardCredentials, configuration.Rules[2].ForwardCredentials
+	if !slices.Equal(inherited.Headers, []string{"Cookie"}) || !slices.Equal(inherited.Query, []string{"key"}) || inherited.SetCookie {
+		test.Errorf("inherited: %+v", inherited)
+	}
+	if !slices.Equal(own.Headers, []string{"X-Session-Token"}) || !slices.Equal(own.Query, []string{"page_token"}) || !own.SetCookie {
+		test.Errorf("own: %+v", own)
+	}
+	if len(none.Headers)+len(none.Query) != 0 || none.SetCookie {
+		test.Errorf("empty list: %+v", none)
+	}
+
+	service := func(list string) string {
+		return header + "services:\n  - name: a\n    agents: [personal]\n    target: https://a.example.com:443\n    methods: [GET]\n    paths: [/]\n    forward_credentials: " + list + "\n"
+	}
+	for list, want := range map[string]string{
+		`["not a header"]`:         "not a header name",
+		`["?"]`:                    "invalid query parameter name",
+		`["?a=b"]`:                 "invalid query parameter name",
+		`[Cookie, cookie]`:         "listed twice",
+		`["?key", "?KEY"]`:         "listed twice",
+		`[Set-Cookie, set-cookie]`: "listed twice",
+		`[Proxy-Authorization]`:    "never forwarded",
+	} {
+		if got := parseErrorText(test, service(list)); !strings.Contains(got, want) {
+			test.Errorf("%s: error does not contain %q:\n%s", list, want, got)
+		}
+	}
+}

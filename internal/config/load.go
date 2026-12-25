@@ -359,30 +359,32 @@ func parseTarget(text string) (Target, error) {
 
 // effective holds a rule's fields after inheritance.
 type effective struct {
-	agents            *[]string
-	target            *string
-	targets           *[]string
-	inject            *[]rawInject
-	privateCIDRs      *[]string
-	caFile            *string
-	rewriteResponses  *bool
-	logPath           *string
-	broadSecret       *bool
-	allowEncodedSlash *bool
+	agents             *[]string
+	target             *string
+	targets            *[]string
+	inject             *[]rawInject
+	privateCIDRs       *[]string
+	caFile             *string
+	rewriteResponses   *bool
+	logPath            *string
+	broadSecret        *bool
+	allowEncodedSlash  *bool
+	forwardCredentials *[]string
 }
 
 func inherit(service, rule *rawCommon) effective {
 	result := effective{
-		agents:            service.Agents,
-		target:            service.Target,
-		targets:           service.Targets,
-		inject:            service.Inject,
-		privateCIDRs:      service.PrivateCIDRs,
-		caFile:            service.CAFile,
-		rewriteResponses:  service.RewriteResponses,
-		logPath:           service.LogPath,
-		broadSecret:       service.BroadSecret,
-		allowEncodedSlash: service.AllowEncodedSlash,
+		agents:             service.Agents,
+		target:             service.Target,
+		targets:            service.Targets,
+		inject:             service.Inject,
+		privateCIDRs:       service.PrivateCIDRs,
+		caFile:             service.CAFile,
+		rewriteResponses:   service.RewriteResponses,
+		logPath:            service.LogPath,
+		broadSecret:        service.BroadSecret,
+		allowEncodedSlash:  service.AllowEncodedSlash,
+		forwardCredentials: service.ForwardCredentials,
 	}
 	if rule == nil {
 		return result
@@ -413,6 +415,9 @@ func inherit(service, rule *rawCommon) effective {
 	}
 	if rule.AllowEncodedSlash != nil {
 		result.allowEncodedSlash = rule.AllowEncodedSlash
+	}
+	if rule.ForwardCredentials != nil {
+		result.forwardCredentials = rule.ForwardCredentials
 	}
 	return result
 }
@@ -667,6 +672,9 @@ func (loader *loader) addRule(where, service, ruleID string, own *rawCommon, inh
 	if inherited.allowEncodedSlash != nil {
 		rule.AllowEncodedSlash = *inherited.allowEncodedSlash
 	}
+	if inherited.forwardCredentials != nil {
+		loader.compileForwardCredentials(where, *inherited.forwardCredentials, rule)
+	}
 
 	// grants (never inherited)
 	loader.compileGrants(where, own, rule)
@@ -785,6 +793,42 @@ func (loader *loader) compileInject(where string, list []rawInject, secrets map[
 	slices.SortFunc(rule.Secrets, func(first, second *secret.Value) int {
 		return strings.Compare(first.Name(), second.Name())
 	})
+}
+
+// compileForwardCredentials reads forward_credentials: request header
+// names, "?name" for a query parameter, and Set-Cookie for the cookies of
+// the upstream.
+func (loader *loader) compileForwardCredentials(where string, list []string, rule *Rule) {
+	for _, entry := range list {
+		if parameter, isQuery := strings.CutPrefix(entry, "?"); isQuery {
+			name := strings.ToLower(parameter)
+			switch {
+			case parameter == "" || strings.ContainsAny(parameter, "&=#?% ") || hasControlCharacter(parameter):
+				loader.addProblem(where, "forward_credentials %q: invalid query parameter name", entry)
+			case slices.Contains(rule.ForwardCredentials.Query, name):
+				loader.addProblem(where, "forward_credentials %q: listed twice", entry)
+			default:
+				rule.ForwardCredentials.Query = append(rule.ForwardCredentials.Query, name)
+			}
+			continue
+		}
+		name := textproto.CanonicalMIMEHeaderKey(entry)
+		switch {
+		case !isValidToken(entry):
+			loader.addProblem(where, "forward_credentials %q: not a header name (query parameters are written \"?name\")", entry)
+		case name == "Set-Cookie":
+			if rule.ForwardCredentials.SetCookie {
+				loader.addProblem(where, "forward_credentials %q: listed twice", entry)
+			}
+			rule.ForwardCredentials.SetCookie = true
+		case strings.HasPrefix(name, "Proxy-"):
+			loader.addProblem(where, "forward_credentials %q: Proxy-* headers are never forwarded", entry)
+		case slices.Contains(rule.ForwardCredentials.Headers, name):
+			loader.addProblem(where, "forward_credentials %q: listed twice", entry)
+		default:
+			rule.ForwardCredentials.Headers = append(rule.ForwardCredentials.Headers, name)
+		}
+	}
 }
 
 func hasControlCharacter(text string) bool {

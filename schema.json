@@ -112,7 +112,12 @@
       "rewrite_responses": { "type": "boolean" },
       "log_path": { "enum": ["full", "prefix"] },
       "broad_secret": { "type": "boolean" },
-      "allow_encoded_slash": { "type": "boolean", "description": "let \"*\" in paths match segments with %2F or %5C (GitLab project paths)" }
+      "allow_encoded_slash": { "type": "boolean", "description": "let \"*\" in paths match segments with %2F or %5C (GitLab project paths)" },
+      "forward_credentials": {
+        "type": "array",
+        "items": { "type": "string" },
+        "description": "a rule that injects a secret drops credentials the client adds (headers such as Authorization and Cookie, query parameters such as access_token) and Set-Cookie of the upstream; listed here: what passes anyway. Header names, \"?name\" for a query parameter, Set-Cookie for cookies of the upstream"
+      }
     },
     "rule": {
       "type": "object",
@@ -132,7 +137,8 @@
         "rewrite_responses": { "$ref": "#/$defs/common/rewrite_responses" },
         "log_path": { "$ref": "#/$defs/common/log_path" },
         "broad_secret": { "$ref": "#/$defs/common/broad_secret" },
-        "allow_encoded_slash": { "$ref": "#/$defs/common/allow_encoded_slash" }
+        "allow_encoded_slash": { "$ref": "#/$defs/common/allow_encoded_slash" },
+        "forward_credentials": { "$ref": "#/$defs/common/forward_credentials" }
       }
     },
     "service": {
@@ -156,7 +162,8 @@
         "rewrite_responses": { "$ref": "#/$defs/common/rewrite_responses" },
         "log_path": { "$ref": "#/$defs/common/log_path" },
         "broad_secret": { "$ref": "#/$defs/common/broad_secret" },
-        "allow_encoded_slash": { "$ref": "#/$defs/common/allow_encoded_slash" }
+        "allow_encoded_slash": { "$ref": "#/$defs/common/allow_encoded_slash" },
+        "forward_credentials": { "$ref": "#/$defs/common/forward_credentials" }
       },
       "not": {
         "anyOf": [
