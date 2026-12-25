@@ -277,10 +277,14 @@ func openTunnel(test *testing.T, testHarness *harness, connectTarget string) (ne
 	return connection, reader, response.StatusCode
 }
 
+// testHostAddresses gives the test host name tunnel.test (a reserved TLD
+// that never resolves) the loopback address: the tests need no DNS.
+var testHostAddresses = map[string]netip.Addr{"tunnel.test": netip.MustParseAddr("127.0.0.1")}
+
 func egressHarness(test *testing.T, port string, timeout time.Duration) *harness {
 	test.Helper()
 	yaml := fmt.Sprintf(`egress:
-  allow: ["localhost:%s", "127.0.0.1:%s"]
+  allow: ["tunnel.test:%s", "127.0.0.1:%s"]
 services:
   - name: svc
     agents: [a]
@@ -291,6 +295,7 @@ services:
 `, port, port)
 	return newHarness(test, yaml, harnessOptions{
 		egressPrivateCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
+		egressHosts:        testHostAddresses,
 		clientHelloTimeout: timeout,
 	})
 }
@@ -303,26 +308,26 @@ func TestTunnelClientHello(test *testing.T) {
 		reason  string
 		silence bool // send nothing and keep the connection open
 	}{
-		{name: "matching server name", target: "localhost", data: func(test *testing.T) []byte {
-			return clientHelloBytes(test, &tls.Config{ServerName: "localhost", MinVersion: tls.VersionTLS12})
+		{name: "matching server name", target: "tunnel.test", data: func(test *testing.T) []byte {
+			return clientHelloBytes(test, &tls.Config{ServerName: "tunnel.test", MinVersion: tls.VersionTLS12})
 		}},
 		{name: "IP without server name", target: "127.0.0.1", data: func(test *testing.T) []byte {
 			return clientHelloBytes(test, &tls.Config{ServerName: "127.0.0.1", MinVersion: tls.VersionTLS12})
 		}},
-		{name: "other server name", target: "localhost", reason: reasonSNIMismatch, data: func(test *testing.T) []byte {
+		{name: "other server name", target: "tunnel.test", reason: reasonSNIMismatch, data: func(test *testing.T) []byte {
 			return clientHelloBytes(test, &tls.Config{ServerName: "evil.example.net", MinVersion: tls.VersionTLS12})
 		}},
 		{name: "IP with a server name", target: "127.0.0.1", reason: reasonSNIMismatch, data: func(test *testing.T) []byte {
 			return clientHelloBytes(test, &tls.Config{ServerName: "evil.example.net", MinVersion: tls.VersionTLS12})
 		}},
-		{name: "encrypted client hello", target: "localhost", reason: reasonECH, data: func(test *testing.T) []byte {
+		{name: "encrypted client hello", target: "tunnel.test", reason: reasonECH, data: func(test *testing.T) []byte {
 			return clientHelloBytes(test, &tls.Config{ServerName: "evil.example.net", MinVersion: tls.VersionTLS13,
 				EncryptedClientHelloConfigList: echConfigList(test, "public.example.net")})
 		}},
-		{name: "plain HTTP", target: "localhost", reason: reasonNotTLS, data: func(*testing.T) []byte {
-			return []byte("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+		{name: "plain HTTP", target: "tunnel.test", reason: reasonNotTLS, data: func(*testing.T) []byte {
+			return []byte("GET / HTTP/1.1\r\nHost: tunnel.test\r\n\r\n")
 		}},
-		{name: "silent client", target: "localhost", reason: reasonNotTLS, silence: true},
+		{name: "silent client", target: "tunnel.test", reason: reasonNotTLS, silence: true},
 	}
 	for _, testCase := range testCases {
 		test.Run(testCase.name, func(test *testing.T) {
@@ -387,14 +392,14 @@ func TestTunnelEndToEnd(test *testing.T) {
 	}), false)
 	port := upstreamPort(upstream)
 	testHarness := egressHarness(test, port, 0)
-	connection, reader, status := openTunnel(test, testHarness, "localhost:"+port)
+	connection, reader, status := openTunnel(test, testHarness, "tunnel.test:"+port)
 	if status != http.StatusOK || reader.Buffered() != 0 {
 		test.Fatalf("CONNECT status %d", status)
 	}
-	// The test certificate does not name localhost; the check here is
+	// The test certificate does not name tunnel.test; the check here is
 	// that the handshake and the request pass the tunnel.
-	client := tls.Client(connection, &tls.Config{ServerName: "localhost", InsecureSkipVerify: true, MinVersion: tls.VersionTLS12})
-	request, _ := http.NewRequestWithContext(test.Context(), http.MethodGet, "https://localhost:"+port+"/", nil)
+	client := tls.Client(connection, &tls.Config{ServerName: "tunnel.test", InsecureSkipVerify: true, MinVersion: tls.VersionTLS12})
+	request, _ := http.NewRequestWithContext(test.Context(), http.MethodGet, "https://tunnel.test:"+port+"/", nil)
 	if writeError := request.Write(client); writeError != nil {
 		test.Fatal(writeError)
 	}
@@ -414,17 +419,17 @@ func TestConnectTargetValidation(test *testing.T) {
 	testHarness := egressHarness(test, upstream.port(), 0)
 	port := upstream.port()
 	testCases := []string{
-		"localhost:0" + port, // leading zero
-		"localhost:+" + port,
-		"localhost:0",
-		"localhost:65536",
-		"localhost:99999999999999999999",
-		"localhost:" + port + "x",
-		"localhost:",
-		"localhost",
+		"tunnel.test:0" + port, // leading zero
+		"tunnel.test:+" + port,
+		"tunnel.test:0",
+		"tunnel.test:65536",
+		"tunnel.test:99999999999999999999",
+		"tunnel.test:" + port + "x",
+		"tunnel.test:",
+		"tunnel.test",
 		"[::1]",
 		"::1:" + port,
-		"user@localhost:" + port,
+		"user@tunnel.test:" + port,
 		"local%68ost:" + port,
 		":" + port,
 	}
@@ -464,11 +469,11 @@ func TestTunnelHalfClose(test *testing.T) {
 	}()
 	port := fmt.Sprint(listener.Addr().(*net.TCPAddr).Port)
 	testHarness := egressHarness(test, port, 0)
-	connection, reader, status := openTunnel(test, testHarness, "localhost:"+port)
+	connection, reader, status := openTunnel(test, testHarness, "tunnel.test:"+port)
 	if status != http.StatusOK {
 		test.Fatalf("status %d", status)
 	}
-	hello := clientHelloBytes(test, &tls.Config{ServerName: "localhost", MinVersion: tls.VersionTLS12})
+	hello := clientHelloBytes(test, &tls.Config{ServerName: "tunnel.test", MinVersion: tls.VersionTLS12})
 	_, _ = connection.Write(hello)
 	_ = connection.SetReadDeadline(time.Now().Add(5 * time.Second))
 	fromUpstream, readError := io.ReadAll(reader)
@@ -513,11 +518,11 @@ func TestTunnelDialFailureIsLogged(test *testing.T) {
 func TestShutdownClosesTunnels(test *testing.T) {
 	upstream := newRecordingUpstream(test)
 	testHarness := egressHarness(test, upstream.port(), 0)
-	connection, reader, status := openTunnel(test, testHarness, "localhost:"+upstream.port())
+	connection, reader, status := openTunnel(test, testHarness, "tunnel.test:"+upstream.port())
 	if status != http.StatusOK {
 		test.Fatalf("status %d", status)
 	}
-	_, _ = connection.Write(clientHelloBytes(test, &tls.Config{ServerName: "localhost", MinVersion: tls.VersionTLS12}))
+	_, _ = connection.Write(clientHelloBytes(test, &tls.Config{ServerName: "tunnel.test", MinVersion: tls.VersionTLS12}))
 	// The recording upstream keeps bytes only at EOF; wait until the
 	// tunnel counts as open instead.
 	waitFor(test, func() bool { return testHarness.server.metrics.Tunnels.Load() == 1 })
@@ -569,15 +574,16 @@ func TestTunnelIdleTimeout(test *testing.T) {
 		}
 	}()
 	port := fmt.Sprint(listener.Addr().(*net.TCPAddr).Port)
-	yaml := fmt.Sprintf("egress:\n  allow: [\"localhost:%s\"]\nservices:\n  - {name: svc, agents: [a], target: \"https://svc.example.com:443\", inject: [], methods: [GET], paths: [/]}\n", port)
+	yaml := fmt.Sprintf("egress:\n  allow: [\"tunnel.test:%s\"]\nservices:\n  - {name: svc, agents: [a], target: \"https://svc.example.com:443\", inject: [], methods: [GET], paths: [/]}\n", port)
 	testHarness := newHarness(test, yaml, harnessOptions{
 		egressPrivateCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
+		egressHosts:        testHostAddresses,
 		tunnelIdleTimeout:  150 * time.Millisecond,
 	})
-	hello := clientHelloBytes(test, &tls.Config{ServerName: "localhost", MinVersion: tls.VersionTLS12})
+	hello := clientHelloBytes(test, &tls.Config{ServerName: "tunnel.test", MinVersion: tls.VersionTLS12})
 
 	// Busy in one direction for 400 ms: stays open, all data arrives.
-	connection, reader, _ := openTunnel(test, testHarness, "localhost:"+port)
+	connection, reader, _ := openTunnel(test, testHarness, "tunnel.test:"+port)
 	_, _ = connection.Write(hello)
 	_ = connection.SetReadDeadline(time.Now().Add(5 * time.Second))
 	data, readError := io.ReadAll(reader)
@@ -602,11 +608,12 @@ func TestTunnelIdleTimeout(test *testing.T) {
 		_, _ = io.Copy(io.Discard, connection)
 	}()
 	idlePort := fmt.Sprint(idleUpstream.Addr().(*net.TCPAddr).Port)
-	idleHarness := newHarness(test, fmt.Sprintf("egress:\n  allow: [\"localhost:%s\"]\nservices:\n  - {name: svc, agents: [a], target: \"https://svc.example.com:443\", inject: [], methods: [GET], paths: [/]}\n", idlePort), harnessOptions{
+	idleHarness := newHarness(test, fmt.Sprintf("egress:\n  allow: [\"tunnel.test:%s\"]\nservices:\n  - {name: svc, agents: [a], target: \"https://svc.example.com:443\", inject: [], methods: [GET], paths: [/]}\n", idlePort), harnessOptions{
 		egressPrivateCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
+		egressHosts:        testHostAddresses,
 		tunnelIdleTimeout:  150 * time.Millisecond,
 	})
-	idleConnection, idleReader, _ := openTunnel(test, idleHarness, "localhost:"+idlePort)
+	idleConnection, idleReader, _ := openTunnel(test, idleHarness, "tunnel.test:"+idlePort)
 	_, _ = idleConnection.Write(hello)
 	started := time.Now()
 	_ = idleConnection.SetReadDeadline(time.Now().Add(5 * time.Second))

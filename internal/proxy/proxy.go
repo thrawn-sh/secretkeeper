@@ -50,6 +50,9 @@ type Options struct {
 	RootCAs *x509.CertPool
 	// EgressPrivateCIDRs allows private CONNECT targets (tests only).
 	EgressPrivateCIDRs []netip.Prefix
+	// EgressHosts gives CONNECT host names a fixed address instead of a
+	// DNS lookup (tests only: the tests need no DNS).
+	EgressHosts map[string]netip.Addr
 	// ClientHelloTimeout replaces how long a tunnel waits for the
 	// client's TLS ClientHello (tests); zero means 10 seconds.
 	ClientHelloTimeout time.Duration

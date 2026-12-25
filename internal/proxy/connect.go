@@ -66,7 +66,11 @@ func (server *Server) serveConnect(responseWriter http.ResponseWriter, request *
 	}()
 
 	dialContext, cancel := context.WithTimeout(request.Context(), dialTimeout)
-	upstream, dialError := state.egress.DialContext(dialContext, "tcp", details.requestTarget.Authority())
+	dialAddress := details.requestTarget.Authority()
+	if address, fixed := server.options.EgressHosts[host]; fixed {
+		dialAddress = net.JoinHostPort(address.String(), strconv.Itoa(port)) // tests only; the SSRF check still applies
+	}
+	upstream, dialError := state.egress.DialContext(dialContext, "tcp", dialAddress)
 	cancel()
 	if dialError != nil {
 		var ssrfError *SSRFError

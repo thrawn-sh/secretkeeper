@@ -484,7 +484,7 @@ services:
 `, port, port)
 	// localhost resolves to a loopback address: only allowed with the
 	// test-only private range.
-	testHarness := newHarness(test, yaml, harnessOptions{egressPrivateCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}})
+	testHarness := newHarness(test, yaml, harnessOptions{egressPrivateCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}, egressHosts: testHostAddresses})
 	proxyAddress, _ := url.Parse(testHarness.proxy.URL)
 	proxyAddress.User = url.UserPassword("agent", testHarness.tokens["a"])
 	client := &http.Client{Transport: &http.Transport{
