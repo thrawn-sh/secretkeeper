@@ -4,6 +4,8 @@
 #
 # Secrets: default deny, always. A request only gets a secret through a rule below.
 # Values never appear in this file, only paths to secret files.
+# A secret shorter than 20 bytes is refused; a service that has to use one says so with
+# allow_short_secret: true (README, "Secret files").
 #
 # Quote patterns starting with "*" and placeholders like "<org>": unquoted, "*..." would be
 # a YAML alias, which the loader rejects.

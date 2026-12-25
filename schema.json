@@ -166,6 +166,7 @@
         "targets": { "$ref": "#/$defs/common/targets" },
         "secret": { "type": "string", "minLength": 1, "description": "path to the secret file, e.g. /run/secrets/name, or env:NAME for an environment variable" },
         "secrets": { "type": "object", "additionalProperties": { "type": "string", "minLength": 1 }, "description": "several secrets (file paths or env:NAME), used as {secret.<key>}" },
+        "allow_short_secret": { "type": "boolean", "description": "accept secrets shorter than 20 bytes (refused otherwise: a value that can be guessed can be confirmed through the redaction marker)" },
         "inject": { "$ref": "#/$defs/common/inject" },
         "private_cidrs": { "$ref": "#/$defs/common/private_cidrs" },
         "ca_file": { "$ref": "#/$defs/common/ca_file" },

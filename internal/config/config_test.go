@@ -26,7 +26,7 @@ func fakeOptions() Options {
 			if strings.Contains(secretPath, "missing") {
 				return nil, errors.New("secret \"" + name + "\": file does not exist")
 			}
-			return secret.New(name, []byte("value-"+filepath.Base(secretPath)+"-long")), nil
+			return secret.New(name, []byte("value-of-"+filepath.Base(secretPath)+"-long-enough")), nil
 		},
 		ReadFile: func(string) ([]byte, error) { return nil, os.ErrNotExist },
 	}
@@ -339,7 +339,7 @@ func TestErrorsNeverContainSecretValues(test *testing.T) {
     methods: [GET]
     paths: [/]
 `), "/", options)
-	if loadError == nil || strings.Contains(loadError.Error(), "value-a-long") {
+	if loadError == nil || strings.Contains(loadError.Error(), "value-of-a-long-enough") {
 		test.Fatalf("loadError = %v", loadError)
 	}
 }
@@ -563,7 +563,7 @@ func TestEnvironmentSecrets(test *testing.T) {
 		test.Fatalf("env secret: %s", value.Name())
 	}
 	second := configuration.Rules[1].Secrets[1]
-	if second.Name() != "multi.second" || second.Reveal() != "value-env:file-long" {
+	if second.Name() != "multi.second" || second.Reveal() != "value-of-env:file-long-enough" {
 		test.Fatalf("./env: must be a file: %s", second.Name())
 	}
 	if strings.Join(configuration.SecretEnvironment, ",") != "API_KEY" {
@@ -587,6 +587,69 @@ func TestEnvironmentSecrets(test *testing.T) {
 		if parseError != nil && strings.Contains(parseError.Error(), "a\nb") {
 			test.Errorf("%s: error contains the value", reference)
 		}
+	}
+}
+
+func TestShortSecret(test *testing.T) {
+	services := `services:
+  - name: door
+    agents: [personal]
+    target: "https://door.example.com:443"
+    secret: env:CODE
+    inject: [{header: X-Api-Key, value: "{secret}"}]
+    methods: [GET]
+    paths: [/]
+`
+	parse := func(value, extra string) (*Config, error) {
+		options := fakeOptions()
+		options.LookupEnvironment = func(string) (string, bool) { return value, true }
+		return Parse([]byte(header+services+extra), "/etc/secretkeeper", options)
+	}
+	const short = "nineteen-characters"
+
+	_, loadError := parse(short, "")
+	if loadError == nil {
+		test.Fatal("a secret of 19 bytes loaded")
+	}
+	message := loadError.Error()
+	if !strings.Contains(message, "secret door is shorter than 20 bytes") || !strings.Contains(message, "allow_short_secret: true") {
+		test.Errorf("error does not explain itself: %s", message)
+	}
+	if strings.Contains(message, short) {
+		test.Errorf("error contains the value: %s", message)
+	}
+	// One problem, not a second one about a secret the inject cannot find.
+	if strings.Contains(message, "{secret}") || strings.Count(message, "\n") > 1 {
+		test.Errorf("follow-up errors: %s", message)
+	}
+
+	accepted, loadError := parse(short, "    allow_short_secret: true\n")
+	if loadError != nil {
+		test.Fatalf("allow_short_secret: %v", loadError)
+	}
+	warnings := strings.Join(accepted.Warnings, "\n")
+	if !strings.Contains(warnings, "secret door is shorter than 20 bytes (allow_short_secret)") || strings.Contains(warnings, short) {
+		test.Errorf("warnings: %s", warnings)
+	}
+	if accepted.Rules[0].Secrets[0].Reveal() != short {
+		test.Error("the accepted secret is not the one of the rule")
+	}
+
+	exact, loadError := parse("twenty-characters-ok", "")
+	if loadError != nil {
+		test.Fatalf("a secret of 20 bytes: %v", loadError)
+	}
+	if strings.Contains(strings.Join(exact.Warnings, "\n"), "shorter") {
+		test.Errorf("warning for a secret of 20 bytes: %v", exact.Warnings)
+	}
+
+	// The setting belongs to the service, where the secrets are.
+	if _, loadError = parse("twenty-characters-ok", "    allow_short_secret: maybe\n"); loadError == nil {
+		test.Error("allow_short_secret: maybe loaded")
+	}
+	rules := strings.Replace(services, "    methods: [GET]\n    paths: [/]\n", "    rules:\n      - {name: read, methods: [GET], paths: [/], allow_short_secret: true}\n", 1)
+	if _, loadError = Parse([]byte(header+rules), "/etc/secretkeeper", fakeOptions()); loadError == nil || !strings.Contains(loadError.Error(), "allow_short_secret") {
+		test.Errorf("allow_short_secret on a rule: %v", loadError)
 	}
 }
 

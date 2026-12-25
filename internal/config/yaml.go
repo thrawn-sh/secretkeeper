@@ -76,10 +76,11 @@ type rawCommon struct {
 }
 
 type rawService struct {
-	rawCommon `yaml:",inline"`
-	Secret    *string           `yaml:"secret"`
-	Secrets   map[string]string `yaml:"secrets"`
-	Rules     *[]rawCommon      `yaml:"rules"`
+	rawCommon        `yaml:",inline"`
+	Secret           *string           `yaml:"secret"`
+	Secrets          map[string]string `yaml:"secrets"`
+	AllowShortSecret *bool             `yaml:"allow_short_secret"`
+	Rules            *[]rawCommon      `yaml:"rules"`
 }
 
 type rawInject struct {

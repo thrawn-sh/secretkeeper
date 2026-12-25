@@ -55,7 +55,7 @@ func TestToken(test *testing.T) {
 func TestCheck(test *testing.T) {
 	directory := test.TempDir()
 	secretPath := filepath.Join(directory, "s")
-	if writeError := os.WriteFile(secretPath, []byte("a-long-secret-value\n"), 0o600); writeError != nil {
+	if writeError := os.WriteFile(secretPath, []byte("a-long-enough-secret-value\n"), 0o600); writeError != nil {
 		test.Fatal(writeError)
 	}
 	good := `version: 1
@@ -88,7 +88,7 @@ services:
 		!strings.Contains(standardError.String(), "metods") {
 		test.Fatalf("%d %q", exitCode, standardError.String())
 	}
-	if strings.Contains(standardError.String()+standardOutput.String(), "a-long-secret-value") {
+	if strings.Contains(standardError.String()+standardOutput.String(), "a-long-enough-secret-value") {
 		test.Fatal("secret printed")
 	}
 }

@@ -20,9 +20,13 @@ import (
 // MaxSize is the largest accepted secret file.
 const MaxSize = 64 << 10
 
-// ShortLength is the length below which a secret gets a load warning: short
-// values cause false positives when responses are redacted.
-const ShortLength = 8
+// MinimumLength is the length below which the loader refuses a secret
+// unless its service accepts short ones. Every response is scanned for
+// every secret, and the marker a match leaves tells an agent that a text it
+// got returned is a loaded secret: a short or human-chosen value can be
+// found by trying, a random one of this length cannot. Short values also
+// mask unrelated text.
+const MinimumLength = 20
 
 // Value is a named secret. The zero value is empty and unnamed.
 type Value struct {
@@ -43,7 +47,8 @@ func (secretValue *Value) Name() string {
 	return secretValue.name
 }
 
-// Length returns the length of the value; it is used for warnings only.
+// Length returns the length of the value, for the check against
+// MinimumLength.
 func (secretValue *Value) Length() int {
 	if secretValue == nil {
 		return 0

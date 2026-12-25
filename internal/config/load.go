@@ -455,11 +455,12 @@ func (loader *loader) loadService(where string, service *rawService) {
 	}
 	// Secrets of the service, by placeholder key ("" for {secret}).
 	serviceSecrets := map[string]*secret.Value{}
+	allowShort := service.AllowShortSecret != nil && *service.AllowShortSecret
 	switch {
 	case service.Secret != nil && service.Secrets != nil:
 		loader.addProblem(where, "use secret or secrets, not both")
 	case service.Secret != nil:
-		loader.loadSecret(where, service.Name, *service.Secret, serviceSecrets, "")
+		loader.loadSecret(where, service.Name, *service.Secret, serviceSecrets, "", allowShort)
 	case service.Secrets != nil:
 		secretKeys := make([]string, 0, len(service.Secrets))
 		for secretKey := range service.Secrets {
@@ -471,7 +472,7 @@ func (loader *loader) loadService(where string, service *rawService) {
 				loader.addProblem(where, "secret key %q invalid", secretKey)
 				continue
 			}
-			loader.loadSecret(where, service.Name+"."+secretKey, service.Secrets[secretKey], serviceSecrets, secretKey)
+			loader.loadSecret(where, service.Name+"."+secretKey, service.Secrets[secretKey], serviceSecrets, secretKey, allowShort)
 		}
 	}
 	usedSecretKeys := map[string]bool{}
@@ -524,7 +525,7 @@ func (loader *loader) loadService(where string, service *rawService) {
 	}
 }
 
-func (loader *loader) loadSecret(where, name, secretPath string, into map[string]*secret.Value, key string) {
+func (loader *loader) loadSecret(where, name, secretPath string, into map[string]*secret.Value, key string, allowShort bool) {
 	if secretPath == "" {
 		loader.addProblem(where, "secret path is empty")
 		return
@@ -547,8 +548,13 @@ func (loader *loader) loadSecret(where, name, secretPath string, into map[string
 		loader.addProblem(where, "%v", loadError)
 		return
 	}
-	if value.Length() < secret.ShortLength {
-		loader.addWarning(where, "secret %s is shorter than %d bytes; redaction may mask unrelated text", name, secret.ShortLength)
+	if value.Length() < secret.MinimumLength {
+		// The messages name the limit, not the length of the value.
+		if allowShort {
+			loader.addWarning(where, "secret %s is shorter than %d bytes (allow_short_secret): a value that can be guessed can be confirmed through the redaction marker, and unrelated text may be masked", name, secret.MinimumLength)
+		} else {
+			loader.addProblem(where, "secret %s is shorter than %d bytes: a value that can be guessed can be confirmed through the redaction marker; use a random value of at least that length, or accept it with allow_short_secret: true on the service", name, secret.MinimumLength)
+		}
 	}
 	if _, duplicate := loader.secrets[name]; duplicate {
 		// service "a.b" with secret and service "a" with secrets {b: …}
