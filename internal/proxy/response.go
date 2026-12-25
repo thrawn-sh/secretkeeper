@@ -3,6 +3,7 @@
 package proxy
 
 import (
+	"bufio"
 	"compress/gzip"
 	"context"
 	"crypto/tls"
@@ -30,9 +31,14 @@ var errorUnsupportedEncoding = errors.New("unsupported content encoding")
 // modifyResponse rewrites redirect headers into proxy form and masks
 // secret values in headers and text bodies.
 func (server *Server) modifyResponse(response *http.Response, state *configurationState, runtime *ruleRuntime, rule *config.Rule, details *requestDetails) error {
-	// ReverseProxy clears the response headers after forwarding a 1xx
-	// response, so the request id is set again here.
-	response.Header.Set(RequestIDHeader, details.requestID)
+	// ReverseProxy adds these headers to the writer's, where ServeHTTP
+	// set the request id; an upstream value would be a second one. It
+	// clears the writer's headers after a 1xx, so the id is set again.
+	response.Header.Del(RequestIDHeader)
+	details.responseRecorder.Header().Set(RequestIDHeader, details.requestID)
+	if response.StatusCode == http.StatusSwitchingProtocols && details.responseRecorder.status == 0 {
+		details.responseRecorder.status = http.StatusSwitchingProtocols // ReverseProxy writes the 101 on the hijacked connection
+	}
 	for _, headerName := range []string{"Location", "Content-Location"} {
 		if value := response.Header.Get(headerName); value != "" {
 			response.Header.Set(headerName, server.rewriteURL(value, state, runtime, rule, details))
@@ -62,27 +68,17 @@ func (server *Server) modifyResponse(response *http.Response, state *configurati
 	}}
 
 	if response.StatusCode == http.StatusNoContent ||
-		response.StatusCode == http.StatusNotModified || details.method == http.MethodHead || !textual(response.Header.Get("Content-Type")) {
+		response.StatusCode == http.StatusNotModified || details.method == http.MethodHead {
 		return nil
 	}
-	body := response.Body
-	contentEncodings := response.Header.Values("Content-Encoding")
-	if len(contentEncodings) > 1 || len(contentEncodings) == 1 && strings.Contains(contentEncodings[0], ",") {
-		return errorUnsupportedEncoding // stacked encodings are not unpacked
+	scan := scanned(response.Header.Values("Content-Type"))
+	if decodeError := decodeBody(response, scan); decodeError != nil {
+		return decodeError
 	}
-	switch strings.ToLower(strings.TrimSpace(response.Header.Get("Content-Encoding"))) {
-	case "", "identity":
-	case "gzip", "x-gzip":
-		gzipReader, gzipError := gzip.NewReader(response.Body)
-		if gzipError != nil {
-			return errorUnsupportedEncoding
-		}
-		body = &gzipBody{Reader: gzipReader, source: response.Body}
-		response.Header.Del("Content-Encoding")
-	default:
-		return errorUnsupportedEncoding
+	if !scan {
+		return nil
 	}
-	response.Body = redact.NewReader(body, runtime.redaction, func(counts redact.Counts) { server.reportRedacted(details, "body", counts) })
+	response.Body = redact.NewReader(response.Body, runtime.redaction, func(counts redact.Counts) { server.reportRedacted(details, "body", counts) })
 	response.Header.Del("Content-Length")
 	response.Header.Del("Content-Md5")
 	response.Header.Del("Digest")
@@ -129,23 +125,72 @@ func (body *gzipBody) Close() error {
 	return body.source.Close()
 }
 
-// textual reports whether a content type is scanned. A missing or
-// unparsable type is scanned (safe default).
-func textual(contentType string) bool {
-	if strings.TrimSpace(contentType) == "" {
+// decodeBody unpacks a gzip body: the proxy asked for gzip, the agent
+// may not understand it. A scanned body with another encoding is refused,
+// it cannot be checked; an unscanned one passes as it is. An empty body
+// with a gzip header (redirects) stays empty.
+func decodeBody(response *http.Response, scan bool) error {
+	contentEncodings := response.Header.Values("Content-Encoding")
+	if len(contentEncodings) == 0 {
+		return nil
+	}
+	encoding := strings.ToLower(strings.TrimSpace(contentEncodings[0]))
+	switch {
+	case len(contentEncodings) == 1 && (encoding == "" || encoding == "identity"):
+		return nil
+	case len(contentEncodings) == 1 && (encoding == "gzip" || encoding == "x-gzip"):
+	case scan:
+		return errorUnsupportedEncoding // stacked or unknown encodings are not unpacked
+	default:
+		return nil
+	}
+	buffered := bufio.NewReaderSize(response.Body, 512)
+	if _, peekError := buffered.Peek(1); errors.Is(peekError, io.EOF) {
+		response.Header.Del("Content-Encoding")
+		return nil
+	}
+	gzipReader, gzipError := gzip.NewReader(buffered)
+	if gzipError != nil {
+		return errorUnsupportedEncoding
+	}
+	response.Body = &gzipBody{Reader: gzipReader, source: response.Body}
+	response.Header.Del("Content-Encoding")
+	response.Header.Del("Content-Length")
+	response.ContentLength = -1
+	return nil
+}
+
+// scanned reports whether a body is scanned for secrets: everything but
+// known binary types. A missing, repeated or unparsable type is scanned.
+func scanned(contentTypes []string) bool {
+	if len(contentTypes) != 1 {
 		return true
 	}
+	return !binaryType(contentTypes[0])
+}
+
+// binaryType lists the types that are not scanned: git packs, media,
+// archives. Their size makes scanning costly and a secret in them is
+// unlikely; octet-stream and every text type are scanned.
+func binaryType(contentType string) bool {
 	mediaType, _, parseError := mime.ParseMediaType(contentType)
 	if parseError != nil {
-		return true
+		return false
 	}
 	switch {
-	case strings.HasPrefix(mediaType, "text/"):
+	case mediaType == "image/svg+xml":
+		return false
+	case strings.HasPrefix(mediaType, "application/x-git-"),
+		strings.HasPrefix(mediaType, "image/"), strings.HasPrefix(mediaType, "audio/"),
+		strings.HasPrefix(mediaType, "video/"), strings.HasPrefix(mediaType, "font/"),
+		strings.HasPrefix(mediaType, "application/vnd.oci.image.layer."),
+		strings.HasPrefix(mediaType, "application/vnd.docker.image.rootfs."):
 		return true
-	case mediaType == "application/json", mediaType == "application/xml", mediaType == "application/x-www-form-urlencoded",
-		mediaType == "application/javascript", mediaType == "application/x-ndjson", mediaType == "application/graphql-response+json":
-		return true
-	case strings.HasPrefix(mediaType, "application/") && (strings.HasSuffix(mediaType, "+json") || strings.HasSuffix(mediaType, "+xml")):
+	}
+	switch mediaType {
+	case "application/zip", "application/gzip", "application/x-gzip", "application/x-tar", "application/x-xz",
+		"application/x-bzip2", "application/zstd", "application/x-7z-compressed", "application/java-archive",
+		"application/wasm", "application/pdf":
 		return true
 	}
 	return false
@@ -295,6 +340,7 @@ func (server *Server) upstreamError(responseWriter http.ResponseWriter, details 
 	var hostnameError x509.HostnameError
 	var invalidCertificateError x509.CertificateInvalidError
 	var dnsError *net.DNSError
+	var operationError *net.OpError
 	switch {
 	case errors.Is(failure, context.Canceled):
 		status, event, reason = 499, "upstream.canceled", "client_canceled"
@@ -305,6 +351,10 @@ func (server *Server) upstreamError(responseWriter http.ResponseWriter, details 
 		event, reason = "upstream.tls_failed", "certificate"
 	case errors.As(failure, &alert):
 		event, reason = "upstream.tls_failed", "alert_"+strings.ReplaceAll(alert.Error(), " ", "_")
+	case errors.As(failure, &operationError) && operationError.Op == "remote error":
+		// A TLS alert from the upstream over TCP: crypto/tls wraps its
+		// unexported alert type this way (tls.AlertError is QUIC only).
+		event, reason = "upstream.tls_failed", "alert_"+strings.ReplaceAll(strings.TrimPrefix(operationError.Err.Error(), "tls: "), " ", "_")
 	case errors.As(failure, &recordHeaderError):
 		event, reason = "upstream.tls_failed", "not_tls"
 	case errors.As(failure, &dnsError):

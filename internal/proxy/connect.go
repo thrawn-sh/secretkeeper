@@ -9,8 +9,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"code.shadowhunt.de/open-source/secretkeeper/internal/hostmatch"
@@ -46,6 +48,23 @@ func (server *Server) serveConnect(responseWriter http.ResponseWriter, request *
 		return
 	}
 
+	// Every CONNECT that is not denied ends with one access line, also
+	// when the dial or the hijack fails or the tunnel is cut.
+	var bytesIn, bytesOut int64
+	established := false
+	defer func() {
+		if details.denied {
+			return
+		}
+		if established {
+			server.metrics.Increment("secretkeeper_tunnels_total", "agent", details.agent)
+		}
+		_ = server.logger.Log(logging.Access, slog.LevelInfo, "access.tunneled", "tunnel closed", append(details.attributes(),
+			slog.Int("status", details.responseRecorder.status),
+			slog.Int64("bytes_in", bytesIn), slog.Int64("bytes_out", bytesOut),
+			slog.Int64("duration_ms", time.Since(details.start).Milliseconds()))...)
+	}()
+
 	dialContext, cancel := context.WithTimeout(request.Context(), dialTimeout)
 	upstream, dialError := state.egress.DialContext(dialContext, "tcp", details.requestTarget.Authority())
 	cancel()
@@ -60,19 +79,32 @@ func (server *Server) serveConnect(responseWriter http.ResponseWriter, request *
 	}
 	defer func() { _ = upstream.Close() }()
 
-	connection, bufferedConnection, hijackError := http.NewResponseController(responseWriter).Hijack()
+	// Hijack the server's own writer, not the recorder: the tunnel needs
+	// the plain connection (half-close, splice).
+	connection, bufferedConnection, hijackError := http.NewResponseController(details.responseRecorder.ResponseWriter).Hijack()
 	if hijackError != nil {
 		writeErrorResponse(responseWriter, http.StatusInternalServerError, "hijack_failed", "tunnel not possible")
 		return
 	}
 	defer func() { _ = connection.Close() }()
-	_ = connection.SetDeadline(time.Time{})
-	if _, writeError := io.WriteString(connection, "HTTP/1.1 200 Connection established\r\n\r\n"); writeError != nil {
+	if !server.connections.track(connection, upstream) {
+		return // shutting down
+	}
+	defer server.connections.untrack(connection, upstream)
+	details.responseRecorder.status = http.StatusOK
+	// The listener may wrap the connection; copy on the plain one so the
+	// kernel can splice and CloseWrite reaches the socket.
+	plain := connection
+	if wrapped, isWrapped := connection.(interface{ NetConn() net.Conn }); isWrapped {
+		plain = wrapped.NetConn()
+	}
+	_ = plain.SetDeadline(time.Time{})
+	if _, writeError := io.WriteString(plain, "HTTP/1.1 200 Connection established\r\n\r\n"); writeError != nil {
 		return
 	}
-	var source io.Reader = connection
+	var source io.Reader = plain
 	if buffered := bufferedConnection.Reader.Buffered(); buffered > 0 {
-		source = io.MultiReader(io.LimitReader(bufferedConnection.Reader, int64(buffered)), connection)
+		source = io.MultiReader(io.LimitReader(bufferedConnection.Reader, int64(buffered)), plain)
 	}
 
 	// The tunnel carries only TLS to the host the CONNECT named: the
@@ -82,45 +114,103 @@ func (server *Server) serveConnect(responseWriter http.ResponseWriter, request *
 	if timeout <= 0 {
 		timeout = defaultClientHelloTimeout
 	}
-	_ = connection.SetReadDeadline(time.Now().Add(timeout))
+	_ = plain.SetReadDeadline(time.Now().Add(timeout))
 	hello, consumed, readError := readClientHello(request.Context(), source)
-	_ = connection.SetReadDeadline(time.Time{})
+	_ = plain.SetReadDeadline(time.Time{})
 	if reason, detail := checkClientHello(hello, readError, host); reason != "" {
 		attributes := []slog.Attr{}
 		if hello != nil && hello.serverName != "" {
 			attributes = append(attributes, slog.String("server_name", hello.serverName))
 		}
-		server.logDenial(details, http.StatusForbidden, "security.egress_denied", reason, detail, attributes...)
+		server.logDenial(details, http.StatusOK, "security.egress_denied", reason, detail, attributes...)
 		return
 	}
 	if _, writeError := upstream.Write(consumed); writeError != nil {
 		return
 	}
+	bytesIn = int64(len(consumed))
+	established = true
 
 	server.metrics.Tunnels.Add(1)
 	defer server.metrics.Tunnels.Add(-1)
 
-	var bytesIn, bytesOut int64
+	idleTimeout := server.options.TunnelIdleTimeout
+	if idleTimeout <= 0 {
+		idleTimeout = defaultTunnelIdleTimeout
+	}
+	activity := &tunnelActivity{}
+	activity.touch()
 	var waitGroup sync.WaitGroup
 	waitGroup.Add(2)
 	go func() {
 		defer waitGroup.Done()
-		copied, _ := io.Copy(upstream, source)
-		bytesIn = int64(len(consumed)) + copied
+		copied, copyError := copyWithIdleTimeout(upstream, source, plain, activity, idleTimeout)
+		bytesIn += copied
+		if copyError != nil {
+			// A broken side ends both: the other copy would wait for
+			// TCP keepalive otherwise.
+			_ = plain.Close()
+			_ = upstream.Close()
+			return
+		}
 		closeWrite(upstream)
 	}()
 	go func() {
 		defer waitGroup.Done()
-		bytesOut, _ = io.Copy(connection, upstream)
-		closeWrite(connection)
+		copied, copyError := copyWithIdleTimeout(plain, upstream, upstream, activity, idleTimeout)
+		bytesOut = copied
+		if copyError != nil {
+			_ = plain.Close()
+			_ = upstream.Close()
+			return
+		}
+		closeWrite(plain)
 	}()
 	waitGroup.Wait()
+}
 
-	server.metrics.Increment("secretkeeper_tunnels_total", "agent", details.agent)
-	_ = server.logger.Log(logging.Access, slog.LevelInfo, "access.tunneled", "tunnel closed", append(details.attributes(),
-		slog.Int("status", http.StatusOK),
-		slog.Int64("bytes_in", bytesIn), slog.Int64("bytes_out", bytesOut),
-		slog.Int64("duration_ms", time.Since(details.start).Milliseconds()))...)
+// defaultTunnelIdleTimeout closes a tunnel without traffic in either
+// direction: it holds a slot of max_concurrent_requests.
+const defaultTunnelIdleTimeout = 5 * time.Minute
+
+// tunnelActivity is the time of the last byte in either direction.
+type tunnelActivity struct{ last atomic.Int64 }
+
+func (activity *tunnelActivity) touch() { activity.last.Store(time.Now().UnixNano()) }
+
+func (activity *tunnelActivity) idleFor() time.Duration {
+	return time.Since(time.Unix(0, activity.last.Load()))
+}
+
+// copyWithIdleTimeout copies until EOF (nil error) or until the whole
+// tunnel was idle for idleTimeout. A direction may be quiet while the
+// other one is busy (a download); its read deadline is then renewed. The
+// kernel cannot splice this way; at WAN speed the copy is not the limit.
+func copyWithIdleTimeout(destination io.Writer, source io.Reader, deadlineConnection net.Conn, activity *tunnelActivity, idleTimeout time.Duration) (int64, error) {
+	buffer := copyBuffers.Get()
+	defer copyBuffers.Put(buffer)
+	var total int64
+	for {
+		_ = deadlineConnection.SetReadDeadline(time.Now().Add(idleTimeout))
+		count, readError := source.Read(buffer)
+		if count > 0 {
+			activity.touch()
+			written, writeError := destination.Write(buffer[:count])
+			total += int64(written)
+			if writeError != nil {
+				return total, writeError
+			}
+		}
+		switch {
+		case readError == nil:
+		case errors.Is(readError, io.EOF):
+			return total, nil
+		case errors.Is(readError, os.ErrDeadlineExceeded) && activity.idleFor() < idleTimeout:
+			// the other direction was busy
+		default:
+			return total, readError
+		}
+	}
 }
 
 func closeWrite(connection net.Conn) {

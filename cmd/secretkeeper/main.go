@@ -20,8 +20,6 @@ import (
 	"syscall"
 	"time"
 
-	"golang.org/x/net/netutil"
-
 	"code.shadowhunt.de/open-source/secretkeeper/internal/auth"
 	"code.shadowhunt.de/open-source/secretkeeper/internal/config"
 	"code.shadowhunt.de/open-source/secretkeeper/internal/logging"
@@ -157,7 +155,7 @@ func commandServe(arguments []string, standardError io.Writer) int {
 		ErrorLog:          log.New(io.Discard, "", 0),
 	}
 	serveErrors := make(chan error, 2)
-	go func() { serveErrors <- proxyServer.Serve(netutil.LimitListener(proxyListener, 1024)) }()
+	go func() { serveErrors <- proxyServer.Serve(proxy.NewLimitListener(proxyListener, 1024)) }()
 
 	var healthServer *http.Server
 	if configuration.Listen.Health != "" {
@@ -198,7 +196,14 @@ eventLoop:
 
 	shutdownContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	// Shutdown waits for plain requests; Close then cuts the streams that
+	// are still open, and the handler closes tunnels and WebSockets and
+	// waits until every request has written its access line.
 	_ = proxyServer.Shutdown(shutdownContext)
+	_ = proxyServer.Close()
+	handlerContext, cancelHandlers := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelHandlers()
+	_ = proxyHandler.Shutdown(handlerContext)
 	if healthServer != nil {
 		_ = healthServer.Shutdown(shutdownContext)
 	}

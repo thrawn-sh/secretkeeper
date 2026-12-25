@@ -76,8 +76,9 @@ agents:
 
 # Each service is one self-contained block: target, secret, injection, rules.
 # Rules inherit agents, target(s), inject, private_cidrs, rewrite_responses, log_path,
-# broad_secret from their service and may override any of them.
-# paths: trailing "/" = prefix, "*" = exactly one path segment.
+# broad_secret, allow_encoded_slash from their service and may override any of them.
+# paths: trailing "/" = prefix, "*" = exactly one path segment; "*" never matches a segment
+# with %2F unless allow_encoded_slash: true (GitLab /projects/group%2Fproject).
 services:
 
   # ── LLM APIs (simple form: the service itself is the only rule) ──────────

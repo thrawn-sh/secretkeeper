@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 
 	"code.shadowhunt.de/open-source/secretkeeper/internal/hostmatch"
 	"code.shadowhunt.de/open-source/secretkeeper/internal/secret"
@@ -112,7 +113,9 @@ type Rule struct {
 	RewriteResponses bool
 	LogPathPrefix    bool
 	BroadSecret      bool
-	agentSet         map[string]bool
+	// AllowEncodedSlash lets "*" in paths match %2F/%5C (PathPattern).
+	AllowEncodedSlash bool
+	agentSet          map[string]bool
 }
 
 // AllowsAgent reports whether the agent may use the rule.
@@ -208,8 +211,20 @@ func (grant Grant) AllowsMethod(method string) bool {
 // PathPattern is a parsed path pattern.
 type PathPattern struct {
 	Text     string
-	Segments []string // decoded; "*" matches one non-empty segment
-	Prefix   bool     // trailing "/": matches deeper paths
+	Segments []string // decoded
+	// Wildcards marks the segments written as a bare "*": they match one
+	// non-empty segment. "%2A" is a literal asterisk.
+	Wildcards []bool
+	Prefix    bool // trailing "/": matches deeper paths
+	// EncodedSlash lets "*" match a segment with an encoded slash or
+	// backslash (%2F, %5C), as GitLab uses for project paths. Without it
+	// such a segment never matches "*": an upstream that decodes the path
+	// would route it as several segments.
+	EncodedSlash bool
+}
+
+func (pattern PathPattern) wildcard(index int) bool {
+	return index < len(pattern.Wildcards) && pattern.Wildcards[index]
 }
 
 // Match matches decoded request segments.
@@ -222,11 +237,12 @@ func (pattern PathPattern) Match(requestSegments []string) bool {
 		return false
 	}
 	for index, patternSegment := range pattern.Segments {
-		if patternSegment == "*" {
-			if requestSegments[index] == "" {
+		requestSegment := requestSegments[index]
+		if pattern.wildcard(index) {
+			if requestSegment == "" || !pattern.EncodedSlash && strings.ContainsAny(requestSegment, "/\\") {
 				return false
 			}
-		} else if requestSegments[index] != patternSegment {
+		} else if requestSegment != patternSegment {
 			return false
 		}
 	}
@@ -234,8 +250,8 @@ func (pattern PathPattern) Match(requestSegments []string) bool {
 }
 
 func (pattern PathPattern) specificity() (segmentCount, literals, exact int) {
-	for _, segment := range pattern.Segments {
-		if segment != "*" {
+	for index := range pattern.Segments {
+		if !pattern.wildcard(index) {
 			literals++
 		}
 	}

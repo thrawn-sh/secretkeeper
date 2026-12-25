@@ -82,17 +82,19 @@ func removeQuery(rawQuery string, names []string) string {
 	return strings.Join(keep, "&")
 }
 
-// redactSet builds the response redaction set of a rule: its secrets and
-// the "user:password" of basic auth injections.
-func redactSet(rule *config.Rule) *redact.Set {
+// redactSet builds the response redaction set: every loaded secret and
+// the "user:password" of every basic auth injection.
+func redactSet(configuration *config.Config) *redact.Set {
 	var extras []redact.Extra
-	for _, injection := range rule.Inject {
-		if injection.Kind == config.InjectBasic && len(injection.Value.Secrets()) > 0 {
-			name := injection.Value.Secrets()[0].Name()
-			extras = append(extras, redact.Extra{Name: name, Value: render(injection.User) + ":" + render(injection.Value)})
+	for _, rule := range configuration.Rules {
+		for _, injection := range rule.Inject {
+			if injection.Kind == config.InjectBasic && len(injection.Value.Secrets()) > 0 {
+				name := injection.Value.Secrets()[0].Name()
+				extras = append(extras, redact.Extra{Name: name, Value: render(injection.User) + ":" + render(injection.Value)})
+			}
 		}
 	}
-	return redact.NewSetWith(rule.Secrets, extras)
+	return redact.NewSetWith(configuration.Secrets, extras)
 }
 
 // injectedQuery lists the query parameters the rule sets.

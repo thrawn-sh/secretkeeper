@@ -111,7 +111,8 @@
       "git": { "$ref": "#/$defs/git" },
       "rewrite_responses": { "type": "boolean" },
       "log_path": { "enum": ["full", "prefix"] },
-      "broad_secret": { "type": "boolean" }
+      "broad_secret": { "type": "boolean" },
+      "allow_encoded_slash": { "type": "boolean", "description": "let \"*\" in paths match segments with %2F or %5C (GitLab project paths)" }
     },
     "rule": {
       "type": "object",
@@ -130,7 +131,8 @@
         "git": { "$ref": "#/$defs/common/git" },
         "rewrite_responses": { "$ref": "#/$defs/common/rewrite_responses" },
         "log_path": { "$ref": "#/$defs/common/log_path" },
-        "broad_secret": { "$ref": "#/$defs/common/broad_secret" }
+        "broad_secret": { "$ref": "#/$defs/common/broad_secret" },
+        "allow_encoded_slash": { "$ref": "#/$defs/common/allow_encoded_slash" }
       }
     },
     "service": {
@@ -153,7 +155,8 @@
         "rules": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/rule" } },
         "rewrite_responses": { "$ref": "#/$defs/common/rewrite_responses" },
         "log_path": { "$ref": "#/$defs/common/log_path" },
-        "broad_secret": { "$ref": "#/$defs/common/broad_secret" }
+        "broad_secret": { "$ref": "#/$defs/common/broad_secret" },
+        "allow_encoded_slash": { "$ref": "#/$defs/common/allow_encoded_slash" }
       },
       "not": {
         "anyOf": [

@@ -29,12 +29,27 @@ func TestClassify(test *testing.T) {
 		{"POST", "/org/repo.git/info/refs", "service=git-upload-pack", Dumb, "org/repo"},
 		{"GET", "/org/repo.git/git-receive-pack", "", Dumb, "org/repo"},
 		{"GET", "/api/v1/repos", "", None, ""},
-		{"GET", "/info/refs", "service=git-upload-pack", None, ""},
+		// smart HTTP at the host root: still git, matches no repository
+		{"GET", "/info/refs", "service=git-upload-pack", InfoRefsUpload, ""},
+		{"POST", "/git-receive-pack", "", ReceivePack, ""},
 		// variants a server may route the same way
 		{"POST", "/org/repo.git/git-receive-pack/", "", ReceivePack, "org/repo"},
 		{"POST", "/org/repo.git/Git-Receive-Pack", "", ReceivePack, "org/repo"},
 		{"GET", "/org/repo.git/info/refs/", "service=git-receive-pack", InfoRefsReceive, "org/repo"},
 		{"GET", "/org/repo.git/INFO/Refs", "service=git-receive-pack", InfoRefsReceive, "org/repo"},
+	}
+	// Decoded segments with an encoded slash or backslash (%2F, %5C).
+	for _, segments := range [][]string{
+		{"org", "repo.git/git-receive-pack"},
+		{"org", "repo.git\\git-receive-pack"},
+		{"org/repo.git", "git-receive-pack"},
+	} {
+		if operation, repository := Classify("POST", segments, ""); operation != ReceivePack || strings.Join(repository, "/") != "org/repo" {
+			test.Errorf("%q = %v %q", segments, operation, repository)
+		}
+	}
+	if operation, _ := Classify("GET", []string{"org", "repo.git/info/refs"}, "service=git-receive-pack"); operation != InfoRefsReceive {
+		test.Errorf("encoded info/refs = %v", operation)
 	}
 	for _, testCase := range testCases {
 		operation, repository := Classify(testCase.method, splitPath(testCase.path), testCase.query)

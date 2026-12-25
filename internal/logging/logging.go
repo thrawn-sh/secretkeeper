@@ -268,9 +268,13 @@ func NewRequestID() string {
 
 // Lines with the same key (agent, target, reason) beyond suppressLimit per
 // suppressWindow are summarized as security.deny_suppressed.
+// Beyond suppressKeys distinct keys in a window, new keys share one key
+// per attribute set (agent, reason): an agent asking for random hosts
+// neither grows the map nor floods the log.
 const (
 	suppressLimit  = 10
 	suppressWindow = time.Minute
+	suppressKeys   = 1000
 )
 
 type suppressor struct {
@@ -295,6 +299,15 @@ func (logger *Logger) AllowDenial(key string, attributes ...slog.Attr) bool {
 		finished, logger.suppressor.counts, logger.suppressor.start = logger.suppressor.counts, map[string]*suppressorEntry{}, now
 	}
 	entry := logger.suppressor.counts[key]
+	if entry == nil && len(logger.suppressor.counts) >= suppressKeys {
+		var overflowKey strings.Builder
+		overflowKey.WriteString("\x00overflow")
+		for _, attribute := range attributes {
+			overflowKey.WriteString("|" + attribute.String())
+		}
+		key = overflowKey.String()
+		entry = logger.suppressor.counts[key]
+	}
 	if entry == nil {
 		entry = &suppressorEntry{attributes: attributes}
 		logger.suppressor.counts[key] = entry

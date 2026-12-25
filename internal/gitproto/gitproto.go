@@ -53,12 +53,15 @@ func (operation Operation) IsPush() bool {
 // segments and case-insensitively, so such a variant is still recognized
 // as git and cannot slip past the git rules.
 func Classify(method string, segments []string, rawQuery string) (Operation, []string) {
+	// An encoded slash or backslash inside a segment (repo.git%2Finfo%2Frefs)
+	// is a separator for upstreams that decode the path: split there too.
+	segments = splitEncodedSeparators(segments)
 	for len(segments) > 0 && segments[len(segments)-1] == "" {
 		segments = segments[:len(segments)-1]
 	}
 	count := len(segments)
 	lastSegment := func(offset int) string { return strings.ToLower(segments[count-offset]) }
-	if count >= 3 && lastSegment(2) == "info" && lastSegment(1) == "refs" {
+	if count >= 2 && lastSegment(2) == "info" && lastSegment(1) == "refs" {
 		repository := trimRepository(segments[:count-2])
 		query, parseError := url.ParseQuery(rawQuery)
 		if parseError != nil {
@@ -77,7 +80,7 @@ func Classify(method string, segments []string, rawQuery string) (Operation, []s
 			return Dumb, repository
 		}
 	}
-	if count >= 2 {
+	if count >= 1 {
 		switch lastSegment(1) {
 		case "git-upload-pack":
 			if method != "POST" {
@@ -92,6 +95,17 @@ func Classify(method string, segments []string, rawQuery string) (Operation, []s
 		}
 	}
 	return None, nil
+}
+
+func splitEncodedSeparators(segments []string) []string {
+	var split []string
+	for _, segment := range segments {
+		split = append(split, strings.FieldsFunc(segment, func(character rune) bool { return character == '/' || character == '\\' })...)
+		if segment == "" {
+			split = append(split, "")
+		}
+	}
+	return split
 }
 
 func trimRepository(segments []string) []string {

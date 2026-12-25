@@ -119,10 +119,11 @@ func newTransport(rule *config.Rule, localAddresses []netip.Addr, roots *x509.Ce
 		roots = rule.RootCAs
 	}
 	return &http.Transport{
-		Proxy:                 nil, // never an environment proxy
-		DialContext:           newDialer(rule.PrivateCIDRs, localAddresses).DialContext,
-		ForceAttemptHTTP2:     true,
-		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
+		Proxy:             nil, // never an environment proxy
+		DialContext:       newDialer(rule.PrivateCIDRs, localAddresses).DialContext,
+		ForceAttemptHTTP2: true,
+		// The session cache spares a full handshake after the pool timed out.
+		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots, ClientSessionCache: tls.NewLRUClientSessionCache(64)},
 		TLSHandshakeTimeout:   tlsTimeout,
 		ResponseHeaderTimeout: responseHeaderTimeout,
 		ExpectContinueTimeout: time.Second,

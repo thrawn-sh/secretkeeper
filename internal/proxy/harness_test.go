@@ -118,6 +118,7 @@ type harnessOptions struct {
 	egressPrivateCIDRs []netip.Prefix
 	extraLogOutput     io.Writer
 	clientHelloTimeout time.Duration
+	tunnelIdleTimeout  time.Duration
 }
 
 // newHarness starts a proxy with the given services/egress YAML. Agents
@@ -156,8 +157,11 @@ func newHarness(test *testing.T, yaml string, options harnessOptions) *harness {
 		output = io.MultiWriter(output, options.extraLogOutput)
 	}
 	logger := logging.New(output, logging.Options{Secrets: redact.NewSet(configuration.Secrets)})
-	testHarness.server = New(logger, metrics.New(), configuration, Options{RootCAs: options.roots, EgressPrivateCIDRs: options.egressPrivateCIDRs, ClientHelloTimeout: options.clientHelloTimeout})
-	testHarness.proxy = httptest.NewServer(testHarness.server)
+	testHarness.server = New(logger, metrics.New(), configuration, Options{RootCAs: options.roots, EgressPrivateCIDRs: options.egressPrivateCIDRs, ClientHelloTimeout: options.clientHelloTimeout, TunnelIdleTimeout: options.tunnelIdleTimeout})
+	// The production listener: its connections allow half-close.
+	testHarness.proxy = httptest.NewUnstartedServer(testHarness.server)
+	testHarness.proxy.Listener = NewLimitListener(testHarness.proxy.Listener, 1024)
+	testHarness.proxy.Start()
 	test.Cleanup(testHarness.proxy.Close)
 	return testHarness
 }

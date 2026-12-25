@@ -6,6 +6,7 @@
 package proxy
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/x509"
 	"encoding/json"
@@ -20,6 +21,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -51,6 +53,9 @@ type Options struct {
 	// ClientHelloTimeout replaces how long a tunnel waits for the
 	// client's TLS ClientHello (tests); zero means 10 seconds.
 	ClientHelloTimeout time.Duration
+	// TunnelIdleTimeout replaces how long a tunnel may be idle (tests);
+	// zero means 5 minutes.
+	TunnelIdleTimeout time.Duration
 }
 
 // Server is the proxy handler for one configuration, fixed at New.
@@ -62,6 +67,8 @@ type Server struct {
 	state        *configurationState // fixed at New, no reload
 	// limiter counts open requests per agent.
 	limiter concurrencyLimiter
+	// connections tracks hijacked connections and handlers for Shutdown.
+	connections connectionTracker
 }
 
 type configurationState struct {
@@ -90,10 +97,13 @@ func New(logger *logging.Logger, registry *metrics.Registry, configuration *conf
 		rules:         map[*config.Rule]*ruleRuntime{},
 		egress:        newDialer(options.EgressPrivateCIDRs, server.ownAddresses),
 	}
+	// Every response is scanned for every secret: a rule without a secret
+	// on the same host may still answer with one another rule sends there.
+	redaction := redactSet(configuration)
 	for _, rule := range configuration.Rules {
 		state.rules[rule] = &ruleRuntime{
 			transport:     newTransport(rule, server.ownAddresses, options.RootCAs),
-			redaction:     redactSet(rule),
+			redaction:     redaction,
 			injectedQuery: injectedQuery(rule),
 		}
 	}
@@ -143,8 +153,10 @@ func (details *requestDetails) attributes() []slog.Attr {
 
 // ServeHTTP implements http.Handler.
 func (server *Server) ServeHTTP(responseWriter http.ResponseWriter, request *http.Request) {
+	server.connections.handlers.Add(1)
+	defer server.connections.handlers.Add(-1)
 	details := &requestDetails{requestID: logging.NewRequestID(), start: time.Now(), method: request.Method}
-	details.responseRecorder = &recorder{ResponseWriter: responseWriter}
+	details.responseRecorder = &recorder{ResponseWriter: responseWriter, connections: &server.connections}
 	details.requestBody = &countingReader{source: request.Body}
 	request.Body = details.requestBody
 	responseWriter = details.responseRecorder
@@ -183,6 +195,12 @@ func (server *Server) ServeHTTP(responseWriter http.ResponseWriter, request *htt
 	}
 	defer server.limiter.release(identity.Agent.Name)
 
+	if request.Method == "TRACE" || request.Method == "TRACK" {
+		// TRACE echoes the request, injected secrets included, in a body
+		// type that is not text; never forwarded.
+		server.deny(responseWriter, details, http.StatusForbidden, "security.no_rule", "method_not_allowed", "TRACE and TRACK are never forwarded")
+		return
+	}
 	if request.Method == http.MethodConnect {
 		server.serveConnect(responseWriter, request, state, details)
 		return
@@ -345,10 +363,15 @@ func (server *Server) forward(responseWriter http.ResponseWriter, request *http.
 			return
 		}
 		server.metrics.Increment("secretkeeper_requests_total", "agent", details.agent, "rule", details.rule, "status", strconv.Itoa(status))
+		bytesIn, bytesOut := details.requestBody.count.Load(), details.responseRecorder.bytes
+		if hijacked := details.responseRecorder.hijacked; hijacked != nil { // WebSocket
+			bytesIn += hijacked.read.Load()
+			bytesOut += hijacked.written.Load()
+		}
 		_ = server.logger.Log(logging.Access, slog.LevelInfo, "access.forwarded", "request forwarded", append(details.attributes(),
 			slog.Int("status", status),
-			slog.Int64("bytes_in", details.requestBody.count.Load()),
-			slog.Int64("bytes_out", details.responseRecorder.bytes),
+			slog.Int64("bytes_in", bytesIn),
+			slog.Int64("bytes_out", bytesOut),
 			slog.Int64("duration_ms", time.Since(details.start).Milliseconds()),
 			slog.Int64("upstream_ms", details.upstreamMilliseconds),
 		)...)
@@ -379,12 +402,18 @@ func (server *Server) forward(responseWriter http.ResponseWriter, request *http.
 			}
 			auth.StripTokens(outgoing.Header)
 			inject(outgoing, rule)
-			if rule.UsesSecret() {
-				outgoing.Header.Set("Accept-Encoding", "identity")
+			if !runtime.redaction.Empty() {
+				// The body is scanned: gzip is the only encoding unpacked,
+				// the agent gets it decoded. Ranges are not sent: a secret
+				// fetched in pieces shorter than a pattern is not found.
+				outgoing.Header.Set("Accept-Encoding", "gzip")
+				outgoing.Header.Del("Range")
+				outgoing.Header.Del("If-Range")
 			}
 			upstreamStart = time.Now()
 		},
 		Transport:     runtime.transport,
+		BufferPool:    copyBuffers,
 		FlushInterval: -1,
 		ErrorLog:      log.New(io.Discard, "", 0), // its messages may contain URLs with secrets
 		ModifyResponse: func(response *http.Response) error {
@@ -401,11 +430,67 @@ func (server *Server) forward(responseWriter http.ResponseWriter, request *http.
 	reverseProxy.ServeHTTP(responseWriter, request)
 }
 
+// copyBuffers are the 32 KiB copy buffers of ReverseProxy and tunnels.
+var copyBuffers = &bufferPool{}
+
+type bufferPool struct{ pool sync.Pool }
+
+func (buffers *bufferPool) Get() []byte {
+	if buffer, found := buffers.pool.Get().(*[]byte); found {
+		return *buffer
+	}
+	return make([]byte, 32<<10)
+}
+
+func (buffers *bufferPool) Put(buffer []byte) { buffers.pool.Put(&buffer) }
+
 // recorder records the status and body size of the response.
 type recorder struct {
 	http.ResponseWriter
-	status int
-	bytes  int64
+	status      int
+	bytes       int64
+	connections *connectionTracker
+	hijacked    *countingConnection // WebSocket after 101
+}
+
+// Hijack hands ReverseProxy the connection for a WebSocket, counted for
+// the access line and closed by Shutdown.
+func (responseRecorder *recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	connection, readWriter, hijackError := http.NewResponseController(responseRecorder.ResponseWriter).Hijack()
+	if hijackError != nil {
+		return nil, nil, hijackError
+	}
+	counted := &countingConnection{Conn: connection, connections: responseRecorder.connections}
+	if !responseRecorder.connections.track(counted) {
+		_ = connection.Close()
+		return nil, nil, net.ErrClosed
+	}
+	responseRecorder.hijacked = counted
+	return counted, readWriter, nil
+}
+
+// countingConnection counts the bytes of a hijacked connection.
+type countingConnection struct {
+	net.Conn
+	connections   *connectionTracker
+	read, written atomic.Int64
+}
+
+func (connection *countingConnection) Read(buffer []byte) (int, error) {
+	count, readError := connection.Conn.Read(buffer)
+	connection.read.Add(int64(count))
+	return count, readError
+}
+
+func (connection *countingConnection) Write(data []byte) (int, error) {
+	count, writeError := connection.Conn.Write(data)
+	connection.written.Add(int64(count))
+	return count, writeError
+}
+
+func (connection *countingConnection) Close() error {
+	connection.connections.untrack(connection)
+	return connection.Conn.Close()
 }
 
 func (responseRecorder *recorder) WriteHeader(statusCode int) {

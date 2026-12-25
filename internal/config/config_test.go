@@ -827,3 +827,92 @@ func TestMetricsToken(test *testing.T) {
 		test.Fatal("metrics token without configuration")
 	}
 }
+
+func TestUnsafeConfigurations(test *testing.T) {
+	service := func(body string) string {
+		return header + "services:\n  - name: a\n    agents: [personal]\n    target: https://a.example.com:443\n" + body
+	}
+	testCases := []struct{ document, want string }{
+		{service("    methods: [TRACE]\n    paths: [/]\n"), "TRACE is never forwarded"},
+		{service("    methods: [GET, TRACK]\n    paths: [/]\n"), "TRACK is never forwarded"},
+		{service("    secret: /run/secrets/a\n    inject: [{header: X-Api-Key, value: \"{secret}\"}]\n    rules:\n      - name: public\n        inject:\n        methods: [GET]\n        paths: [/]\n"), "\"inject\" has no value"},
+		{header + "services:\n  - name: gitea.api\n    agents: [personal]\n    target: https://a.example.com:443\n    secret: /run/secrets/x\n    inject: [{header: X-Api-Key, value: \"{secret}\"}]\n    methods: [GET]\n    paths: [/a/]\n" +
+			"  - name: gitea\n    agents: [personal]\n    target: https://b.example.com:443\n    secrets: {api: /run/secrets/y}\n    inject: [{header: X-Api-Key, value: \"{secret.api}\"}]\n    methods: [GET]\n    paths: [/b/]\n", "secret name gitea.api is used twice"},
+	}
+	for _, testCase := range testCases {
+		if got := parseErrorText(test, testCase.document); !strings.Contains(got, testCase.want) {
+			test.Errorf("error does not contain %q:\n%s", testCase.want, got)
+		}
+	}
+}
+
+func TestPathWildcards(test *testing.T) {
+	configuration := mustParse(test, `services:
+  - name: a
+    agents: [personal]
+    target: https://a.example.com:443
+    inject: []
+    rules:
+      - name: items
+        methods: [GET]
+        paths: [/items/*, "/star/%2A"]
+      - name: gitlab
+        allow_encoded_slash: true
+        methods: [GET]
+        paths: [/projects/*/issues]
+`)
+	testCases := []struct {
+		segments []string
+		want     string // rule ID, "" for no match
+	}{
+		{[]string{"items", "x"}, "a/items"},
+		{[]string{"items", "a/b"}, ""},
+		{[]string{"items", "a\\b"}, ""},
+		{[]string{"items", ""}, ""},
+		{[]string{"star", "*"}, "a/items"},
+		{[]string{"star", "x"}, ""},
+		{[]string{"projects", "group/project", "issues"}, "a/gitlab"},
+		{[]string{"projects", "x", "issues"}, "a/gitlab"},
+	}
+	for _, testCase := range testCases {
+		requestTarget := target.Target{Scheme: "https", Host: "a.example.com", Port: 443, Segments: testCase.segments, Path: "/" + strings.Join(testCase.segments, "/")}
+		match, _ := configuration.Match(Request{Agent: "personal", Method: "GET", Target: requestTarget})
+		got := ""
+		if match != nil {
+			got = match.Rule.ID
+		}
+		if got != testCase.want {
+			test.Errorf("%q = %q, want %q", testCase.segments, got, testCase.want)
+		}
+	}
+}
+
+// Rules that Match would refuse as rule_conflict are a load error, also
+// when their patterns are written differently.
+func TestConflictsBetweenPatterns(test *testing.T) {
+	twoRules := func(first, second string) string {
+		return header + "services:\n  - name: a\n    agents: [personal]\n    target: https://a.example.com:443\n    inject: []\n    rules:\n" +
+			"      - {name: one, " + first + "}\n      - {name: two, " + second + "}\n"
+	}
+	conflicts := []struct{ first, second string }{
+		{"methods: [GET], paths: [/repos/*/issues]", "methods: [GET], paths: [/repos/acme/*]"},
+		{"methods: [GET], paths: [/a%62]", "methods: [GET], paths: [/ab]"},
+		{"methods: [GET], paths: [/x/*]", "methods: [\"*\"], paths: [/y/*, /x/*]"},
+		{"git: {repos: [org/*], fetch: true}", "git: {repos: [\"*/repo\"], fetch: true}"},
+	}
+	for _, testCase := range conflicts {
+		if got := parseErrorText(test, twoRules(testCase.first, testCase.second)); !strings.Contains(got, "overlap equally specific") {
+			test.Errorf("%s / %s: %s", testCase.first, testCase.second, got)
+		}
+	}
+	fine := []struct{ first, second string }{
+		{"methods: [GET], paths: [/repos/*/issues]", "methods: [GET], paths: [/repos/acme/pulls]"},
+		{"methods: [GET], paths: [/repos/*/issues]", "methods: [POST], paths: [/repos/acme/*]"},
+		{"methods: [GET], paths: [/items/*]", "methods: [GET], paths: [/items/a%2Fb]"},
+		{"methods: [GET], paths: [/a/]", "methods: [GET], paths: [/a]"},
+		{"git: {repos: [org/*], fetch: true}", "git: {repos: [org/repo], fetch: true}"},
+	}
+	for _, testCase := range fine {
+		mustParse(test, strings.TrimPrefix(twoRules(testCase.first, testCase.second), header))
+	}
+}

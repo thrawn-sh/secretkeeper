@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 
 	"code.shadowhunt.de/open-source/secretkeeper/internal/secret"
 )
@@ -22,6 +23,7 @@ import (
 type pattern struct {
 	name  string
 	bytes []byte
+	lower string // lower-case, for ContainsFold
 }
 
 // Set is an immutable set of patterns.
@@ -160,8 +162,9 @@ func (setBuilder *builder) build() *Set {
 	})
 	patterns = slices.CompactFunc(patterns, func(first, second pattern) bool { return bytes.Equal(first.bytes, second.bytes) })
 	set := &Set{patterns: patterns}
-	for _, candidate := range patterns {
-		set.maximumLength = max(set.maximumLength, len(candidate.bytes))
+	for index := range patterns {
+		patterns[index].lower = strings.ToLower(string(patterns[index].bytes))
+		set.maximumLength = max(set.maximumLength, len(patterns[index].bytes))
 	}
 	return set
 }
@@ -271,7 +274,7 @@ func (set *Set) carryLength(data []byte) int {
 type Reader struct {
 	source     io.ReadCloser
 	set        *Set
-	readBuffer []byte
+	readBuffer *[]byte // nil after Close
 	pending    []byte
 	carry      []byte
 	endOfFile  bool
@@ -279,10 +282,13 @@ type Reader struct {
 	done       func(Counts)
 }
 
+// readBuffers are shared by readers; a reader holds one until Close.
+var readBuffers = sync.Pool{New: func() any { buffer := make([]byte, 32<<10); return &buffer }}
+
 // NewReader wraps source; done is called once with the match counts at
 // EOF or Close.
 func NewReader(source io.ReadCloser, set *Set, done func(Counts)) *Reader {
-	return &Reader{source: source, set: set, readBuffer: make([]byte, 32<<10), counts: Counts{}, done: done}
+	return &Reader{source: source, set: set, readBuffer: readBuffers.Get().(*[]byte), counts: Counts{}, done: done}
 }
 
 func (reader *Reader) finish() {
@@ -303,9 +309,17 @@ func (reader *Reader) Read(destination []byte) (int, error) {
 			reader.finish()
 			return 0, io.EOF
 		}
-		readCount, readError := reader.source.Read(reader.readBuffer)
+		if reader.readBuffer == nil {
+			return 0, io.ErrClosedPipe
+		}
+		readCount, readError := reader.source.Read(*reader.readBuffer)
 		if readCount > 0 {
-			data := append(reader.carry, reader.readBuffer[:readCount]...)
+			// pending is drained before the next read, so data may point
+			// into the read buffer; only a carry needs a copy.
+			data := (*reader.readBuffer)[:readCount]
+			if len(reader.carry) > 0 {
+				data = append(reader.carry, data...)
+			}
 			output, counts := reader.set.Replace(data)
 			reader.counts.add(counts)
 			carried := reader.set.carryLength(output)
@@ -324,9 +338,13 @@ func (reader *Reader) Read(destination []byte) (int, error) {
 	return copied, nil
 }
 
-// Close closes the source.
+// Close closes the source and returns the read buffer to the pool.
 func (reader *Reader) Close() error {
 	reader.finish()
+	if reader.readBuffer != nil {
+		readBuffers.Put(reader.readBuffer)
+		reader.readBuffer, reader.pending = nil, nil
+	}
 	return reader.source.Close()
 }
 
@@ -339,7 +357,7 @@ func (set *Set) ContainsFold(value string) Counts {
 	lowerValue := strings.ToLower(value)
 	var counts Counts
 	for _, candidate := range set.patterns {
-		if strings.Contains(lowerValue, strings.ToLower(string(candidate.bytes))) {
+		if strings.Contains(lowerValue, candidate.lower) {
 			if counts == nil {
 				counts = Counts{}
 			}

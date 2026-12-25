@@ -136,6 +136,13 @@ func Parse(requestURI string) (Target, error) {
 	if decodeError := requestTarget.decodePath(); decodeError != nil {
 		return Target{}, decodeError
 	}
+	// The path is forwarded as RawPath. Go drops RawPath and escapes Path
+	// again when RawPath holds a byte that must be escaped ({, |, space,
+	// non-ASCII, ...); an encoded slash would then reach the upstream as a
+	// real one. Such paths are refused, so the checked path is the sent one.
+	if (&url.URL{Path: requestTarget.Path, RawPath: requestTarget.RawPath}).EscapedPath() != requestTarget.RawPath {
+		return Target{}, fail(ReasonEscape)
+	}
 	return requestTarget, nil
 }
 

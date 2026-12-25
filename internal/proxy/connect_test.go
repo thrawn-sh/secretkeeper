@@ -5,6 +5,7 @@ package proxy
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/ecdh"
 	"crypto/rand"
 	"crypto/tls"
@@ -438,4 +439,182 @@ func TestConnectTargetValidation(test *testing.T) {
 	if received := upstream.receivedBytes(); len(received) != 0 {
 		test.Fatalf("upstream received %d bytes", len(received))
 	}
+}
+
+// TestTunnelHalfClose: the upstream finishes first, the client keeps
+// sending. The proxy must pass the upstream's FIN on and keep the client's
+// direction open (it needs CloseWrite on the plain connection).
+func TestTunnelHalfClose(test *testing.T) {
+	listener, listenError := (&net.ListenConfig{}).Listen(test.Context(), "tcp", "127.0.0.1:0")
+	if listenError != nil {
+		test.Fatal(listenError)
+	}
+	test.Cleanup(func() { _ = listener.Close() })
+	received := make(chan []byte, 1)
+	go func() {
+		connection, acceptError := listener.Accept()
+		if acceptError != nil {
+			return
+		}
+		defer func() { _ = connection.Close() }()
+		_, _ = io.WriteString(connection, "from-upstream")
+		closeWrite(connection)
+		data, _ := io.ReadAll(connection)
+		received <- data
+	}()
+	port := fmt.Sprint(listener.Addr().(*net.TCPAddr).Port)
+	testHarness := egressHarness(test, port, 0)
+	connection, reader, status := openTunnel(test, testHarness, "localhost:"+port)
+	if status != http.StatusOK {
+		test.Fatalf("status %d", status)
+	}
+	hello := clientHelloBytes(test, &tls.Config{ServerName: "localhost", MinVersion: tls.VersionTLS12})
+	_, _ = connection.Write(hello)
+	_ = connection.SetReadDeadline(time.Now().Add(5 * time.Second))
+	fromUpstream, readError := io.ReadAll(reader)
+	if readError != nil || string(fromUpstream) != "from-upstream" {
+		test.Fatalf("read %q %v", fromUpstream, readError)
+	}
+	if _, writeError := io.WriteString(connection, "late-data"); writeError != nil {
+		test.Fatalf("client direction closed: %v", writeError)
+	}
+	closeWrite(connection)
+	select {
+	case data := <-received:
+		if want := string(hello) + "late-data"; string(data) != want {
+			test.Fatalf("upstream got %d bytes, want %d", len(data), len(want))
+		}
+	case <-time.After(5 * time.Second):
+		test.Fatal("upstream got no EOF")
+	}
+	waitFor(test, func() bool { return strings.Contains(testHarness.logs.String(), `"event":"access.tunneled"`) })
+}
+
+// A CONNECT whose dial fails still writes its access line.
+func TestTunnelDialFailureIsLogged(test *testing.T) {
+	listener, listenError := (&net.ListenConfig{}).Listen(test.Context(), "tcp", "127.0.0.1:0")
+	if listenError != nil {
+		test.Fatal(listenError)
+	}
+	port := fmt.Sprint(listener.Addr().(*net.TCPAddr).Port)
+	_ = listener.Close() // nothing listens there any more
+	testHarness := egressHarness(test, port, 0)
+	if _, _, status := openTunnel(test, testHarness, "127.0.0.1:"+port); status != http.StatusBadGateway {
+		test.Fatalf("status %d", status)
+	}
+	waitFor(test, func() bool { return strings.Contains(testHarness.logs.String(), `"event":"access.tunneled"`) })
+	if !strings.Contains(testHarness.logs.String(), `"status":502`) {
+		test.Fatalf("logs: %s", testHarness.logs.String())
+	}
+}
+
+// Shutdown closes open tunnels and waits until their access line is
+// written.
+func TestShutdownClosesTunnels(test *testing.T) {
+	upstream := newRecordingUpstream(test)
+	testHarness := egressHarness(test, upstream.port(), 0)
+	connection, reader, status := openTunnel(test, testHarness, "localhost:"+upstream.port())
+	if status != http.StatusOK {
+		test.Fatalf("status %d", status)
+	}
+	_, _ = connection.Write(clientHelloBytes(test, &tls.Config{ServerName: "localhost", MinVersion: tls.VersionTLS12}))
+	// The recording upstream keeps bytes only at EOF; wait until the
+	// tunnel counts as open instead.
+	waitFor(test, func() bool { return testHarness.server.metrics.Tunnels.Load() == 1 })
+	shutdownContext, cancel := context.WithTimeout(test.Context(), 5*time.Second)
+	defer cancel()
+	if shutdownError := testHarness.server.Shutdown(shutdownContext); shutdownError != nil {
+		test.Fatal(shutdownError)
+	}
+	if !strings.Contains(testHarness.logs.String(), `"event":"access.tunneled"`) {
+		test.Fatalf("no access line: %s", testHarness.logs.String())
+	}
+	_ = connection.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, readError := io.Copy(io.Discard, reader); readError != nil {
+		test.Fatalf("tunnel not closed: %v", readError)
+	}
+}
+
+// An idle tunnel is closed; one busy direction keeps it open.
+func TestTunnelIdleTimeout(test *testing.T) {
+	listener, listenError := (&net.ListenConfig{}).Listen(test.Context(), "tcp", "127.0.0.1:0")
+	if listenError != nil {
+		test.Fatal(listenError)
+	}
+	test.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			connection, acceptError := listener.Accept()
+			if acceptError != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = connection.Close() }()
+				buffer := make([]byte, 4096)
+				_, _ = connection.Read(buffer) // the ClientHello
+				// "busy": a download that lasts longer than the idle
+				// timeout, in one direction only.
+				if _, writeError := io.WriteString(connection, "start"); writeError != nil {
+					return
+				}
+				for range 8 {
+					time.Sleep(50 * time.Millisecond)
+					if _, writeError := io.WriteString(connection, "."); writeError != nil {
+						return
+					}
+				}
+				closeWrite(connection)
+				_, _ = io.Copy(io.Discard, connection)
+			}()
+		}
+	}()
+	port := fmt.Sprint(listener.Addr().(*net.TCPAddr).Port)
+	yaml := fmt.Sprintf("egress:\n  allow: [\"localhost:%s\"]\nservices:\n  - {name: svc, agents: [a], target: \"https://svc.example.com:443\", inject: [], methods: [GET], paths: [/]}\n", port)
+	testHarness := newHarness(test, yaml, harnessOptions{
+		egressPrivateCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
+		tunnelIdleTimeout:  150 * time.Millisecond,
+	})
+	hello := clientHelloBytes(test, &tls.Config{ServerName: "localhost", MinVersion: tls.VersionTLS12})
+
+	// Busy in one direction for 400 ms: stays open, all data arrives.
+	connection, reader, _ := openTunnel(test, testHarness, "localhost:"+port)
+	_, _ = connection.Write(hello)
+	_ = connection.SetReadDeadline(time.Now().Add(5 * time.Second))
+	data, readError := io.ReadAll(reader)
+	if readError != nil || string(data) != "start........" {
+		test.Fatalf("busy tunnel: %q %v", data, readError)
+	}
+	_ = connection.Close()
+
+	// Idle: the client sends the hello and then nothing, the upstream
+	// answers once and waits for the client. The proxy closes it.
+	idleUpstream, idleListenError := (&net.ListenConfig{}).Listen(test.Context(), "tcp", "127.0.0.1:0")
+	if idleListenError != nil {
+		test.Fatal(idleListenError)
+	}
+	test.Cleanup(func() { _ = idleUpstream.Close() })
+	go func() {
+		connection, acceptError := idleUpstream.Accept()
+		if acceptError != nil {
+			return
+		}
+		defer func() { _ = connection.Close() }()
+		_, _ = io.Copy(io.Discard, connection)
+	}()
+	idlePort := fmt.Sprint(idleUpstream.Addr().(*net.TCPAddr).Port)
+	idleHarness := newHarness(test, fmt.Sprintf("egress:\n  allow: [\"localhost:%s\"]\nservices:\n  - {name: svc, agents: [a], target: \"https://svc.example.com:443\", inject: [], methods: [GET], paths: [/]}\n", idlePort), harnessOptions{
+		egressPrivateCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
+		tunnelIdleTimeout:  150 * time.Millisecond,
+	})
+	idleConnection, idleReader, _ := openTunnel(test, idleHarness, "localhost:"+idlePort)
+	_, _ = idleConnection.Write(hello)
+	started := time.Now()
+	_ = idleConnection.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, readError := io.Copy(io.Discard, idleReader); readError != nil {
+		test.Fatalf("idle tunnel not closed: %v", readError)
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		test.Fatalf("closed after %v", elapsed)
+	}
+	waitFor(test, func() bool { return strings.Contains(idleHarness.logs.String(), `"event":"access.tunneled"`) })
 }

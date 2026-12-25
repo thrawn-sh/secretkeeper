@@ -51,19 +51,20 @@ type rawEgress struct {
 
 // rawCommon holds the fields shared by services and rules.
 type rawCommon struct {
-	Name             string       `yaml:"name"`
-	Agents           *[]string    `yaml:"agents"`
-	Target           *string      `yaml:"target"`
-	Targets          *[]string    `yaml:"targets"`
-	Inject           *[]rawInject `yaml:"inject"`
-	PrivateCIDRs     *[]string    `yaml:"private_cidrs"`
-	CAFile           *string      `yaml:"ca_file"`
-	Methods          *[]string    `yaml:"methods"`
-	Paths            *[]string    `yaml:"paths"`
-	Git              *rawGit      `yaml:"git"`
-	RewriteResponses *bool        `yaml:"rewrite_responses"`
-	LogPath          *string      `yaml:"log_path"`
-	BroadSecret      *bool        `yaml:"broad_secret"`
+	Name              string       `yaml:"name"`
+	Agents            *[]string    `yaml:"agents"`
+	Target            *string      `yaml:"target"`
+	Targets           *[]string    `yaml:"targets"`
+	Inject            *[]rawInject `yaml:"inject"`
+	PrivateCIDRs      *[]string    `yaml:"private_cidrs"`
+	CAFile            *string      `yaml:"ca_file"`
+	Methods           *[]string    `yaml:"methods"`
+	Paths             *[]string    `yaml:"paths"`
+	Git               *rawGit      `yaml:"git"`
+	RewriteResponses  *bool        `yaml:"rewrite_responses"`
+	LogPath           *string      `yaml:"log_path"`
+	BroadSecret       *bool        `yaml:"broad_secret"`
+	AllowEncodedSlash *bool        `yaml:"allow_encoded_slash"`
 }
 
 type rawService struct {
@@ -156,6 +157,11 @@ func checkNode(node *yaml.Node, problems *[]string) {
 				*problems = append(*problems, fmt.Sprintf("line %d: duplicate key %q", key.Line, key.Value))
 			}
 			seenKeys[key.Value] = true
+			// An empty value ("inject:") would mean "inherit" for some
+			// fields, where the author may have meant "none": refused.
+			if value := node.Content[index+1]; value.Kind == yaml.ScalarNode && value.ShortTag() == "!!null" {
+				*problems = append(*problems, fmt.Sprintf("line %d: %q has no value; write [] for an empty list or remove the key", key.Line, key.Value))
+			}
 		}
 	}
 	for _, child := range node.Content {

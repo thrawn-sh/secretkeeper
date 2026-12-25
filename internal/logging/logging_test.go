@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -178,5 +179,35 @@ func TestConcurrentLinesStayWhole(test *testing.T) {
 	}
 	if len(parsed) != 55 || redactedLines != 5 {
 		test.Fatalf("%d lines, %d redaction notices", len(parsed), redactedLines)
+	}
+}
+
+// An agent asking for ever new hosts does not grow the suppressor map:
+// beyond suppressKeys keys, new keys share one per attribute set.
+func TestSuppressionKeyLimit(test *testing.T) {
+	var buffer bytes.Buffer
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	logger := New(&buffer, Options{Now: func() time.Time { return now }})
+	logged := 0
+	for index := range suppressKeys + 500 {
+		if logger.AllowDenial(fmt.Sprintf("a|host-%d|no_rule", index), slog.String("agent", "a"), slog.String("reason", "no_rule")) {
+			logged++
+		}
+	}
+	if logged != suppressKeys+suppressLimit {
+		test.Fatalf("logged %d", logged)
+	}
+	if size := len(logger.suppressor.counts); size != suppressKeys+1 {
+		test.Fatalf("map size %d", size)
+	}
+	// Another agent still gets its own lines.
+	if !logger.AllowDenial("b|host-x|no_rule", slog.String("agent", "b"), slog.String("reason", "no_rule")) {
+		test.Fatal("other agent suppressed")
+	}
+	now = now.Add(time.Minute)
+	logger.FlushSuppressed()
+	parsed := lines(test, &buffer)
+	if len(parsed) != 1 || parsed[0]["suppressed"] != float64(500-suppressLimit) || parsed[0]["agent"] != "a" {
+		test.Fatalf("%v", parsed)
 	}
 }

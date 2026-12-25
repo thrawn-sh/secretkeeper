@@ -359,28 +359,30 @@ func parseTarget(text string) (Target, error) {
 
 // effective holds a rule's fields after inheritance.
 type effective struct {
-	agents           *[]string
-	target           *string
-	targets          *[]string
-	inject           *[]rawInject
-	privateCIDRs     *[]string
-	caFile           *string
-	rewriteResponses *bool
-	logPath          *string
-	broadSecret      *bool
+	agents            *[]string
+	target            *string
+	targets           *[]string
+	inject            *[]rawInject
+	privateCIDRs      *[]string
+	caFile            *string
+	rewriteResponses  *bool
+	logPath           *string
+	broadSecret       *bool
+	allowEncodedSlash *bool
 }
 
 func inherit(service, rule *rawCommon) effective {
 	result := effective{
-		agents:           service.Agents,
-		target:           service.Target,
-		targets:          service.Targets,
-		inject:           service.Inject,
-		privateCIDRs:     service.PrivateCIDRs,
-		caFile:           service.CAFile,
-		rewriteResponses: service.RewriteResponses,
-		logPath:          service.LogPath,
-		broadSecret:      service.BroadSecret,
+		agents:            service.Agents,
+		target:            service.Target,
+		targets:           service.Targets,
+		inject:            service.Inject,
+		privateCIDRs:      service.PrivateCIDRs,
+		caFile:            service.CAFile,
+		rewriteResponses:  service.RewriteResponses,
+		logPath:           service.LogPath,
+		broadSecret:       service.BroadSecret,
+		allowEncodedSlash: service.AllowEncodedSlash,
 	}
 	if rule == nil {
 		return result
@@ -408,6 +410,9 @@ func inherit(service, rule *rawCommon) effective {
 	}
 	if rule.BroadSecret != nil {
 		result.broadSecret = rule.BroadSecret
+	}
+	if rule.AllowEncodedSlash != nil {
+		result.allowEncodedSlash = rule.AllowEncodedSlash
 	}
 	return result
 }
@@ -512,6 +517,11 @@ func (loader *loader) loadSecret(where, name, secretPath string, into map[string
 	}
 	if value.Length() < secret.ShortLength {
 		loader.addWarning(where, "secret %s is shorter than %d bytes; redaction may mask unrelated text", name, secret.ShortLength)
+	}
+	if _, duplicate := loader.secrets[name]; duplicate {
+		// service "a.b" with secret and service "a" with secrets {b: …}
+		loader.addProblem(where, "secret name %s is used twice; rename a service", name)
+		return
 	}
 	into[key] = value
 	loader.secrets[name] = value
@@ -652,6 +662,10 @@ func (loader *loader) addRule(where, service, ruleID string, own *rawCommon, inh
 		default:
 			loader.addProblem(where, "log_path must be full or prefix")
 		}
+	}
+
+	if inherited.allowEncodedSlash != nil {
+		rule.AllowEncodedSlash = *inherited.allowEncodedSlash
 	}
 
 	// grants (never inherited)
@@ -833,6 +847,8 @@ func (loader *loader) compileGrants(where string, common *rawCommon, rule *Rule)
 					anyMethod = true
 				case method == "CONNECT":
 					loader.addProblem(where, "method CONNECT is not allowed in rules")
+				case method == "TRACE" || method == "TRACK":
+					loader.addProblem(where, "method %s is never forwarded (it echoes injected secrets)", method)
 				case !isValidToken(method) || strings.ToUpper(method) != method:
 					loader.addProblem(where, "method %q must be an upper-case HTTP method", method)
 				case !slices.Contains(methods, method):
@@ -849,6 +865,7 @@ func (loader *loader) compileGrants(where string, common *rawCommon, rule *Rule)
 					loader.addProblem(where, "path %q: %v", pathText, parseError)
 					continue
 				}
+				pathPattern.EncodedSlash = rule.AllowEncodedSlash
 				rule.Grants = append(rule.Grants, Grant{Methods: methods, AnyMethod: anyMethod, Path: pathPattern})
 			}
 		}
@@ -917,6 +934,7 @@ func parsePathPattern(text string) (PathPattern, error) {
 			return PathPattern{}, errors.New("control character")
 		}
 		pattern.Segments = append(pattern.Segments, decoded)
+		pattern.Wildcards = append(pattern.Wildcards, segment == "*")
 	}
 	return pattern, nil
 }
@@ -1041,24 +1059,74 @@ func targetsOverlap(first, second *Rule) bool {
 func grantsOverlap(first, second *Rule) string {
 	for _, firstGrant := range first.Grants {
 		for _, secondGrant := range second.Grants {
-			if firstGrant.Path.Text != secondGrant.Path.Text {
+			if !pathPatternsTie(firstGrant.Path, secondGrant.Path) {
 				continue
 			}
 			if firstGrant.AnyMethod || secondGrant.AnyMethod || slices.ContainsFunc(firstGrant.Methods, secondGrant.AllowsMethod) {
-				return "path " + firstGrant.Path.Text
+				if firstGrant.Path.Text == secondGrant.Path.Text {
+					return "path " + firstGrant.Path.Text
+				}
+				return "paths " + firstGrant.Path.Text + " and " + secondGrant.Path.Text
 			}
 		}
 	}
 	if first.Git != nil && second.Git != nil {
 		for _, firstRepository := range first.Git.Repositories {
 			for _, secondRepository := range second.Git.Repositories {
-				if strings.Join(firstRepository.Segments, "/") == strings.Join(secondRepository.Segments, "/") {
-					return "git repos " + firstRepository.Text
+				if repoPatternsTie(firstRepository, secondRepository) {
+					if firstRepository.Text == secondRepository.Text {
+						return "git repos " + firstRepository.Text
+					}
+					return "git repos " + firstRepository.Text + " and " + secondRepository.Text
 				}
 			}
 		}
 	}
 	return ""
+}
+
+// pathPatternsTie reports whether two path patterns are equally specific
+// (as Match ranks them) and one request can match both: then Match
+// refuses it as rule_conflict, so loading refuses the configuration.
+func pathPatternsTie(first, second PathPattern) bool {
+	firstCount, firstLiterals, firstExact := first.specificity()
+	secondCount, secondLiterals, secondExact := second.specificity()
+	if firstCount != secondCount || firstLiterals != secondLiterals || firstExact != secondExact {
+		return false
+	}
+	for index := range first.Segments {
+		firstWildcard, secondWildcard := first.wildcard(index), second.wildcard(index)
+		switch {
+		case !firstWildcard && !secondWildcard:
+			if first.Segments[index] != second.Segments[index] {
+				return false
+			}
+		case firstWildcard && !secondWildcard:
+			if !first.EncodedSlash && strings.ContainsAny(second.Segments[index], "/\\") {
+				return false
+			}
+		case !firstWildcard && secondWildcard:
+			if !second.EncodedSlash && strings.ContainsAny(first.Segments[index], "/\\") {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// repoPatternsTie is pathPatternsTie for git repository patterns.
+func repoPatternsTie(first, second RepoPattern) bool {
+	firstCount, firstLiterals := first.specificity()
+	secondCount, secondLiterals := second.specificity()
+	if firstCount != secondCount || firstLiterals != secondLiterals {
+		return false
+	}
+	for index := range first.Segments {
+		if first.Segments[index] != "*" && second.Segments[index] != "*" && first.Segments[index] != second.Segments[index] {
+			return false
+		}
+	}
+	return true
 }
 
 func isTokenCharacter(character byte) bool {

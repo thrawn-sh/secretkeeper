@@ -255,7 +255,7 @@ func TestResponseRedaction(test *testing.T) {
 	if _, body = testHarness.get(testHarness.proxyURL(upstream, "/v1/binary"), "a"); body != "PACK-binary-data" {
 		test.Errorf("binary changed: %q", body)
 	}
-	if _, body = testHarness.get(testHarness.proxyURL(upstream, "/v1/accept"), "a"); body != "ae=identity" {
+	if _, body = testHarness.get(testHarness.proxyURL(upstream, "/v1/accept"), "a"); body != "ae=gzip" {
 		test.Errorf("Accept-Encoding: %q", body)
 	}
 }
@@ -403,6 +403,17 @@ func TestWebSocketUpgrade(test *testing.T) {
 	line, _ := connectionReader.ReadString('\n')
 	if line != "echo:hello\n" {
 		test.Errorf("tunnel: %q", line)
+	}
+	if ids := response.Header.Values(RequestIDHeader); len(ids) != 1 {
+		test.Errorf("request ids: %q", ids)
+	}
+	// The access line reports the 101 and the bytes of the upgraded
+	// connection.
+	_ = connection.Close()
+	waitFor(test, func() bool { return strings.Contains(testHarness.logs.String(), `"event":"access.forwarded"`) })
+	logs := testHarness.logs.String()
+	if !strings.Contains(logs, `"status":101`) || !strings.Contains(logs, `"bytes_in":6`) || !strings.Contains(logs, `"bytes_out":11`) {
+		test.Errorf("access line: %s", logs)
 	}
 }
 
