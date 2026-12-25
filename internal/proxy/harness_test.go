@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -97,7 +98,10 @@ func TestMain(testMain *testing.M) {
 		fmt.Fprintf(os.Stderr, "CANARY LEAK in log output: %v\n", found)
 		exitCode = 1
 	}
-	if strings.Count(allLogs.String(), "\n") < 10 {
+	// The whole suite must have produced log lines to search; a run of
+	// some tests or of benchmarks alone (-run) has only a part of them.
+	wholeSuite := flag.Lookup("test.run").Value.String() == ""
+	if wholeSuite && strings.Count(allLogs.String(), "\n") < 10 {
 		fmt.Fprintln(os.Stderr, "canary check saw almost no log output")
 		exitCode = 1
 	}

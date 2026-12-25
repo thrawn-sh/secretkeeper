@@ -23,6 +23,10 @@ run = ["golangci-lint fmt --diff ./...", "golangci-lint run ./...", "shellcheck 
 description = "Tests, as in CI"
 run = "go test ./..."
 
+[tasks.bench]
+description = "Benchmarks and their limits, as in CI (bench/README.md)"
+run = "scripts/check-bench.sh"
+
 # git hooks, written by `mise install` (not in CI or outside a git checkout)
 [hooks]
 postinstall = '[ -n "${CI:-}" ] || ! git rev-parse --is-inside-work-tree >/dev/null 2>&1 || for h in pre-commit commit-msg; do mise generate git-pre-commit --write --hook "$h" --task "$h" >/dev/null; done'

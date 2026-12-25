@@ -64,6 +64,11 @@ jobs:
       - name: Vulnerability check
         run: mise exec -- govulncheck ./...
 
+      # ratios within one run (bench/README.md), so the speed of the runner
+      # does not matter
+      - name: Benchmark limits
+        run: mise exec -- sh scripts/check-bench.sh
+
       # the same commit built in two directories must give a bit-identical binary
       - name: Reproducible build
         run: |

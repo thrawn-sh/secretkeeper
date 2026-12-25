@@ -3,7 +3,8 @@
 // Package redact masks secret values in byte streams, headers and log
 // lines. Each secret is searched in several encodings (raw, base64,
 // base64url, hex, URL and JSON escaping); the longest match wins, and
-// matches across read boundaries are found.
+// matches across read boundaries are found. All patterns are searched in
+// one pass (see index).
 package redact
 
 import (
@@ -21,20 +22,27 @@ import (
 )
 
 type pattern struct {
-	name  string
-	bytes []byte
-	lower string // lower-case, for ContainsFold
+	name   string
+	bytes  []byte
+	marker []byte // what replaces a match
 }
 
 // Set is an immutable set of patterns.
 type Set struct {
-	patterns      []pattern // longest first
+	patterns []pattern
+	// index finds the patterns in a text; the number of a pattern there is
+	// its position in patterns.
+	index         *index
 	maximumLength int
 	// window is how much of an unfinished line a Reader holds back: at
 	// least one byte less than the longest pattern.
 	window int
 	// lineBreaks is set when a pattern contains "\n".
 	lineBreaks bool
+	// folded is the set of the patterns in lower case, built when
+	// ContainsFold first asks for it.
+	folded     *Set
+	foldedOnce sync.Once
 }
 
 // Marker returns the replacement text for a secret name.
@@ -42,11 +50,7 @@ func Marker(name string) string { return "[REDACTED:" + name + "]" }
 
 // NewSet builds a set from secrets.
 func NewSet(secrets []*secret.Value) *Set {
-	setBuilder := &builder{}
-	for _, secretValue := range secrets {
-		setBuilder.add(secretValue.Name(), secretValue.Reveal())
-	}
-	return setBuilder.build()
+	return NewSetWith(secrets, nil)
 }
 
 // Extra is an additional plain value with the name used in its marker,
@@ -154,25 +158,28 @@ func jsonWithoutHTMLEscaping(value string) string {
 	return quoted[1 : len(quoted)-1]
 }
 
+// build returns the set of the patterns added. Bytes that stand for two
+// names (two secrets with one value, or encodings that coincide) are one
+// pattern under the name that sorts first.
 func (setBuilder *builder) build() *Set {
-	patterns := setBuilder.patterns
+	patterns := slices.DeleteFunc(setBuilder.patterns, func(candidate pattern) bool { return len(candidate.bytes) == 0 })
 	slices.SortFunc(patterns, func(first, second pattern) int {
-		if len(first.bytes) != len(second.bytes) {
-			return len(second.bytes) - len(first.bytes)
-		}
-		if comparison := strings.Compare(first.name, second.name); comparison != 0 {
+		if comparison := bytes.Compare(first.bytes, second.bytes); comparison != 0 {
 			return comparison
 		}
-		return bytes.Compare(first.bytes, second.bytes)
+		return strings.Compare(first.name, second.name)
 	})
 	patterns = slices.CompactFunc(patterns, func(first, second pattern) bool { return bytes.Equal(first.bytes, second.bytes) })
 	set := &Set{patterns: patterns}
-	for index := range patterns {
-		patterns[index].lower = strings.ToLower(string(patterns[index].bytes))
-		set.maximumLength = max(set.maximumLength, len(patterns[index].bytes))
-		set.lineBreaks = set.lineBreaks || bytes.IndexByte(patterns[index].bytes, '\n') >= 0
+	texts := make([][]byte, len(patterns))
+	for number := range patterns {
+		patterns[number].marker = []byte(Marker(patterns[number].name))
+		texts[number] = patterns[number].bytes
+		set.maximumLength = max(set.maximumLength, len(patterns[number].bytes))
+		set.lineBreaks = set.lineBreaks || bytes.IndexByte(patterns[number].bytes, '\n') >= 0
 	}
 	set.window = (set.maximumLength + holdBackStep - 1) / holdBackStep * holdBackStep
+	set.index = newIndex(texts)
 	return set
 }
 
@@ -207,50 +214,35 @@ func (counts Counts) Names() []string {
 	return names
 }
 
-// next finds the earliest match at or after 0; the longest at that index.
-func (set *Set) next(data []byte) (int, *pattern) {
-	bestIndex := -1
-	var bestPattern *pattern
-	for patternIndex := range set.patterns {
-		candidate := &set.patterns[patternIndex]
-		limit := len(data)
-		if bestIndex >= 0 {
-			limit = min(len(data), bestIndex+len(candidate.bytes))
-		}
-		matchIndex := bytes.Index(data[:limit], candidate.bytes)
-		if matchIndex >= 0 && (bestIndex < 0 || matchIndex < bestIndex) {
-			bestIndex, bestPattern = matchIndex, candidate
-		}
-	}
-	return bestIndex, bestPattern
-}
-
-// Replace replaces all matches in data.
+// Replace replaces all matches in data: from the start, the first place
+// where a pattern begins, there the longest pattern, then on behind it.
+// Without a match it returns data itself.
 func (set *Set) Replace(data []byte) ([]byte, Counts) {
 	if set.Empty() {
 		return data, nil
 	}
 	var output []byte
 	var counts Counts
-	rest := data
+	copied := 0 // data up to here is in output
 	for {
-		matchIndex, match := set.next(rest)
-		if matchIndex < 0 {
+		start, number := set.index.next(data, copied)
+		if start < 0 {
 			break
 		}
+		match := &set.patterns[number]
 		if counts == nil {
 			counts = Counts{}
 			output = make([]byte, 0, len(data))
 		}
-		output = append(output, rest[:matchIndex]...)
-		output = append(output, Marker(match.name)...)
+		output = append(output, data[copied:start]...)
+		output = append(output, match.marker...)
 		counts[match.name]++
-		rest = rest[matchIndex+len(match.bytes):]
+		copied = start + len(match.bytes)
 	}
 	if counts == nil {
 		return data, nil
 	}
-	return append(output, rest...), counts
+	return append(output, data[copied:]...), counts
 }
 
 // ReplaceString is Replace for strings.
@@ -281,11 +273,12 @@ const holdBackStep = 64
 // line break in a pattern (not loadable, but possible through secret.New)
 // keeps the window whatever the line breaks.
 func (set *Set) holdBack(data []byte) int {
-	unfinished := len(data)
-	if !set.lineBreaks {
-		unfinished -= bytes.LastIndexByte(data, '\n') + 1
+	// Only the end can be held back: a line break before it changes nothing.
+	end := data[len(data)-min(len(data), set.window):]
+	if set.lineBreaks {
+		return len(end)
 	}
-	return min(unfinished, set.window)
+	return len(end) - (bytes.LastIndexByte(end, '\n') + 1)
 }
 
 // Reader masks matches in a stream. Complete lines pass at once, so
@@ -383,22 +376,37 @@ func (reader *Reader) Close() error {
 	return reader.source.Close()
 }
 
-// ContainsFold reports whether value contains a pattern, ignoring case
-// (for header names, which are case-insensitive), and returns the names.
+// ContainsFold reports whether value contains a pattern when the case of
+// the letters A to Z is ignored, and returns the name of the first one
+// found. It is for header names: they are case-insensitive, and clients
+// and servers rewrite their case.
 func (set *Set) ContainsFold(value string) Counts {
 	if set.Empty() {
 		return nil
 	}
-	lowerValue := strings.ToLower(value)
-	var counts Counts
-	for _, candidate := range set.patterns {
-		if strings.Contains(lowerValue, candidate.lower) {
-			if counts == nil {
-				counts = Counts{}
-			}
-			counts[candidate.name]++
-			break
+	set.foldedOnce.Do(func() {
+		folding := &builder{}
+		for _, candidate := range set.patterns {
+			folding.patterns = append(folding.patterns, pattern{name: candidate.name, bytes: foldCase(candidate.bytes)})
 		}
+		set.folded = folding.build()
+	})
+	start, number := set.folded.index.next(foldCase(value), 0)
+	if start < 0 {
+		return nil
 	}
-	return counts
+	return Counts{set.folded.patterns[number].name: 1}
+}
+
+// foldCase returns text with the letters A to Z in lower case.
+func foldCase[Text ~string | ~[]byte](text Text) []byte {
+	folded := make([]byte, len(text))
+	for position := range len(text) {
+		character := text[position]
+		if character >= 'A' && character <= 'Z' {
+			character += 'a' - 'A'
+		}
+		folded[position] = character
+	}
+	return folded
 }
