@@ -253,7 +253,8 @@ func (grant Grant) AllowsMethod(method string) bool {
 	return grant.AnyMethod || slices.Contains(grant.Methods, method)
 }
 
-// PathPattern is a parsed path pattern.
+// PathPattern is a parsed pattern over path segments: the paths of a grant
+// and, without Prefix, the repositories of a git rule ("org/*").
 type PathPattern struct {
 	Text     string
 	Segments []string // decoded
@@ -294,7 +295,13 @@ func (pattern PathPattern) Match(requestSegments []string) bool {
 	return true
 }
 
-func (pattern PathPattern) specificity() (segmentCount, literals, exact int) {
+// pathSpecificity ranks the patterns that match one request: more
+// segments first, then more literal segments, then exact (1) before prefix
+// (0).
+type pathSpecificity [3]int
+
+func (pattern PathPattern) specificity() pathSpecificity {
+	literals, exact := 0, 0
 	for index := range pattern.Segments {
 		if !pattern.wildcard(index) {
 			literals++
@@ -303,50 +310,48 @@ func (pattern PathPattern) specificity() (segmentCount, literals, exact int) {
 	if !pattern.Prefix {
 		exact = 1
 	}
-	return len(pattern.Segments), literals, exact
+	return pathSpecificity{len(pattern.Segments), literals, exact}
+}
+
+// ties reports whether other is equally specific and one request can
+// match both patterns: Match refuses such a request as rule_conflict, so
+// loading refuses the configuration.
+func (pattern PathPattern) ties(other PathPattern) bool {
+	if pattern.specificity() != other.specificity() {
+		return false
+	}
+	for index := range pattern.Segments {
+		ownWildcard, otherWildcard := pattern.wildcard(index), other.wildcard(index)
+		switch {
+		case !ownWildcard && !otherWildcard:
+			if pattern.Segments[index] != other.Segments[index] {
+				return false
+			}
+		case ownWildcard && !otherWildcard:
+			if !pattern.EncodedSlash && strings.ContainsAny(other.Segments[index], "/\\") {
+				return false
+			}
+		case !ownWildcard && otherWildcard:
+			if !other.EncodedSlash && strings.ContainsAny(pattern.Segments[index], "/\\") {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // Git holds smart-HTTP permissions.
 type Git struct {
-	Repositories   []RepoPattern
+	// Repositories are exact patterns over the repository segments: the
+	// path before the git suffix, ".git" removed. Those never contain a
+	// separator (gitproto.Classify splits at encoded ones too).
+	Repositories   []PathPattern
 	Fetch          bool
 	PushReferences []string // path.Match patterns
 	// PushOptions are the push options (git push -o) a push may carry: the
 	// exact text, or a text ending in "*" for any rest. Without an entry a
 	// push with options is refused.
 	PushOptions []string
-}
-
-// RepoPattern is a repository pattern ("org/*").
-type RepoPattern struct {
-	Text     string
-	Segments []string
-}
-
-// Match matches repository segments (".git" already removed).
-func (pattern RepoPattern) Match(repositorySegments []string) bool {
-	if len(repositorySegments) != len(pattern.Segments) {
-		return false
-	}
-	for index, patternSegment := range pattern.Segments {
-		if patternSegment == "*" {
-			if repositorySegments[index] == "" {
-				return false
-			}
-		} else if repositorySegments[index] != patternSegment {
-			return false
-		}
-	}
-	return true
-}
-
-func (pattern RepoPattern) specificity() (segmentCount, literals int) {
-	for _, segment := range pattern.Segments {
-		if segment != "*" {
-			literals++
-		}
-	}
-	return len(pattern.Segments), literals
 }
 
 // ServiceHost reports whether any rule targets the host (any port, any

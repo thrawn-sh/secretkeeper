@@ -35,10 +35,6 @@ const (
 	DenyShadowed = "host_shadowed"
 )
 
-// pathSpecificity orders path or repository matches: segment count,
-// literal segments, exact (1) before prefix (0).
-type pathSpecificity [3]int
-
 // hostSpecificity orders target matches: pattern kind, fixed labels.
 type hostSpecificity [2]int
 
@@ -131,55 +127,59 @@ func (rule *Rule) matchGrant(method string, requestSegments []string, operation 
 	if operation != gitproto.None {
 		return rule.matchGit(operation, repository)
 	}
-	var best *Grant
-	var bestSpecificity pathSpecificity
-	for index := range rule.Grants {
-		grant := &rule.Grants[index]
-		if !grant.AllowsMethod(method) || !grant.Path.Match(requestSegments) {
-			continue
+	grant, specificity := mostSpecific(rule.Grants, requestSegments, func(grant *Grant) *PathPattern {
+		if !grant.AllowsMethod(method) {
+			return nil
 		}
-		segmentCount, literals, exact := grant.Path.specificity()
-		candidate := pathSpecificity{segmentCount, literals, exact}
-		if best == nil || comparePathSpecificity(candidate, bestSpecificity) > 0 {
-			best, bestSpecificity = grant, candidate
-		}
-	}
-	if best == nil {
+		return &grant.Path
+	})
+	if grant == nil {
 		return nil, pathSpecificity{}, false
 	}
-	return &Match{Rule: rule, Grant: best, Prefix: best.Path.Text}, bestSpecificity, true
+	return &Match{Rule: rule, Grant: grant, Prefix: grant.Path.Text}, specificity, true
 }
 
 func (rule *Rule) matchGit(operation gitproto.Operation, repository []string) (*Match, pathSpecificity, bool) {
 	git := rule.Git
-	if git == nil {
+	if git == nil || !git.allows(operation) {
 		return nil, pathSpecificity{}, false
 	}
+	pattern, specificity := mostSpecific(git.Repositories, repository, func(pattern *PathPattern) *PathPattern { return pattern })
+	if pattern == nil {
+		return nil, pathSpecificity{}, false
+	}
+	return &Match{Rule: rule, GitOperation: operation, Prefix: "/" + pattern.Text}, specificity, true
+}
+
+// allows reports whether the rule grants the operation at all: fetching
+// with fetch, pushing with push_refs (which refs is checked later, from
+// the body).
+func (git *Git) allows(operation gitproto.Operation) bool {
 	switch {
-	case operation.IsFetch() && !git.Fetch:
-		return nil, pathSpecificity{}, false
-	case operation.IsPush() && len(git.PushReferences) == 0:
-		return nil, pathSpecificity{}, false
-	case !operation.IsFetch() && !operation.IsPush():
-		return nil, pathSpecificity{}, false
+	case operation.IsFetch():
+		return git.Fetch
+	case operation.IsPush():
+		return len(git.PushReferences) > 0
 	}
-	var best *RepoPattern
+	return false
+}
+
+// mostSpecific returns the element whose pattern matches the segments and
+// ranks highest, with its rank; nil when none matches. patternOf returns
+// the pattern of an element, or nil for an element that is not eligible.
+func mostSpecific[Element any](elements []Element, segments []string, patternOf func(*Element) *PathPattern) (*Element, pathSpecificity) {
+	var best *Element
 	var bestSpecificity pathSpecificity
-	for index := range git.Repositories {
-		repositoryPattern := &git.Repositories[index]
-		if !repositoryPattern.Match(repository) {
+	for index := range elements {
+		pattern := patternOf(&elements[index])
+		if pattern == nil || !pattern.Match(segments) {
 			continue
 		}
-		segmentCount, literals := repositoryPattern.specificity()
-		candidate := pathSpecificity{segmentCount, literals, 1}
-		if best == nil || comparePathSpecificity(candidate, bestSpecificity) > 0 {
-			best, bestSpecificity = repositoryPattern, candidate
+		if specificity := pattern.specificity(); best == nil || comparePathSpecificity(specificity, bestSpecificity) > 0 {
+			best, bestSpecificity = &elements[index], specificity
 		}
 	}
-	if best == nil {
-		return nil, pathSpecificity{}, false
-	}
-	return &Match{Rule: rule, GitOperation: operation, Prefix: "/" + best.Text}, bestSpecificity, true
+	return best, bestSpecificity
 }
 
 func comparePathSpecificity(first, second pathSpecificity) int {

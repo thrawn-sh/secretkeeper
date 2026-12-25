@@ -1082,25 +1082,28 @@ func parsePathPattern(text string) (PathPattern, error) {
 	return pattern, nil
 }
 
-func parseRepoPattern(text string) (RepoPattern, error) {
+// parseRepoPattern parses a repository pattern ("org/*"): an exact pattern
+// over the repository segments, written without percent encoding.
+func parseRepoPattern(text string) (PathPattern, error) {
 	text = strings.Trim(text, "/")
 	if text == "" {
-		return RepoPattern{}, errors.New("empty")
+		return PathPattern{}, errors.New("empty")
 	}
-	pattern := RepoPattern{Text: text}
+	pattern := PathPattern{Text: text}
 	segments := strings.Split(text, "/")
 	segments[len(segments)-1] = strings.TrimSuffix(segments[len(segments)-1], ".git")
 	for _, segment := range segments {
 		switch {
 		case segment == "":
-			return RepoPattern{}, errors.New("empty segment")
+			return PathPattern{}, errors.New("empty segment")
 		case segment == "." || segment == "..":
-			return RepoPattern{}, errors.New("dot segment")
+			return PathPattern{}, errors.New("dot segment")
 		case segment != "*" && strings.ContainsAny(segment, "*?[]\\"):
-			return RepoPattern{}, errors.New("\"*\" only as a whole segment")
+			return PathPattern{}, errors.New("\"*\" only as a whole segment")
 		}
+		pattern.Segments = append(pattern.Segments, segment)
+		pattern.Wildcards = append(pattern.Wildcards, segment == "*")
 	}
-	pattern.Segments = segments
 	return pattern, nil
 }
 
@@ -1208,7 +1211,7 @@ func targetsOverlap(first, second *Rule) bool {
 func grantsOverlap(first, second *Rule) string {
 	for _, firstGrant := range first.Grants {
 		for _, secondGrant := range second.Grants {
-			if !pathPatternsTie(firstGrant.Path, secondGrant.Path) {
+			if !firstGrant.Path.ties(secondGrant.Path) {
 				continue
 			}
 			if firstGrant.AnyMethod || secondGrant.AnyMethod || slices.ContainsFunc(firstGrant.Methods, secondGrant.AllowsMethod) {
@@ -1222,7 +1225,7 @@ func grantsOverlap(first, second *Rule) string {
 	if first.Git != nil && second.Git != nil {
 		for _, firstRepository := range first.Git.Repositories {
 			for _, secondRepository := range second.Git.Repositories {
-				if repoPatternsTie(firstRepository, secondRepository) {
+				if firstRepository.ties(secondRepository) {
 					if firstRepository.Text == secondRepository.Text {
 						return "git repos " + firstRepository.Text
 					}
@@ -1232,50 +1235,6 @@ func grantsOverlap(first, second *Rule) string {
 		}
 	}
 	return ""
-}
-
-// pathPatternsTie reports whether two path patterns are equally specific
-// (as Match ranks them) and one request can match both: then Match
-// refuses it as rule_conflict, so loading refuses the configuration.
-func pathPatternsTie(first, second PathPattern) bool {
-	firstCount, firstLiterals, firstExact := first.specificity()
-	secondCount, secondLiterals, secondExact := second.specificity()
-	if firstCount != secondCount || firstLiterals != secondLiterals || firstExact != secondExact {
-		return false
-	}
-	for index := range first.Segments {
-		firstWildcard, secondWildcard := first.wildcard(index), second.wildcard(index)
-		switch {
-		case !firstWildcard && !secondWildcard:
-			if first.Segments[index] != second.Segments[index] {
-				return false
-			}
-		case firstWildcard && !secondWildcard:
-			if !first.EncodedSlash && strings.ContainsAny(second.Segments[index], "/\\") {
-				return false
-			}
-		case !firstWildcard && secondWildcard:
-			if !second.EncodedSlash && strings.ContainsAny(first.Segments[index], "/\\") {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-// repoPatternsTie is pathPatternsTie for git repository patterns.
-func repoPatternsTie(first, second RepoPattern) bool {
-	firstCount, firstLiterals := first.specificity()
-	secondCount, secondLiterals := second.specificity()
-	if firstCount != secondCount || firstLiterals != secondLiterals {
-		return false
-	}
-	for index := range first.Segments {
-		if first.Segments[index] != "*" && second.Segments[index] != "*" && first.Segments[index] != second.Segments[index] {
-			return false
-		}
-	}
-	return true
 }
 
 func isTokenCharacter(character byte) bool {
