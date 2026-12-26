@@ -21,6 +21,8 @@ jobs:
     # skip what renovate repeats: its PRs and its fast-forward of main
     if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor == 'renovate') && !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'renovate/')) }}
     runs-on: debian-stable
+    # cold caches: about 8 minutes
+    timeout-minutes: 20
     env:
       # never switch to a downloaded toolchain silently (as build-binary.sh)
       GOTOOLCHAIN: local
@@ -131,6 +133,8 @@ jobs:
     # skip what renovate repeats: its PRs and its fast-forward of main
     if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor == 'renovate') && !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'renovate/')) }}
     runs-on: debian-stable
+    # about 1 minute
+    timeout-minutes: 10
     needs: [Go]
     steps:
       - name: Checkout
