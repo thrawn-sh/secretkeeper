@@ -209,15 +209,44 @@ func QueryParts(rawQuery string) iter.Seq2[string, string] {
 			return
 		}
 		for part := range strings.SplitSeq(rawQuery, "&") {
-			key, _, _ := strings.Cut(part, "=")
-			if decodedKey, unescapeError := url.QueryUnescape(key); unescapeError == nil {
-				key = decodedKey
-			}
-			if !yield(key, part) {
+			if !yield(queryKey(part), part) {
 				return
 			}
 		}
 	}
+}
+
+func queryKey(part string) string {
+	key, _, _ := strings.Cut(part, "=")
+	if decodedKey, unescapeError := url.QueryUnescape(key); unescapeError == nil {
+		return decodedKey
+	}
+	return key
+}
+
+// RemoveQuery drops the parameters whose decoded key remove reports, also
+// behind ";": some upstreams split a query there too.
+func RemoveQuery(rawQuery string, remove func(key string) bool) string {
+	var keep []string
+	for key, part := range QueryParts(rawQuery) {
+		if remove(key) {
+			continue
+		}
+		if strings.Contains(part, ";") {
+			var keepInPart []string
+			for inner := range strings.SplitSeq(part, ";") {
+				if !remove(queryKey(inner)) {
+					keepInPart = append(keepInPart, inner)
+				}
+			}
+			if len(keepInPart) == 0 {
+				continue
+			}
+			part = strings.Join(keepInPart, ";")
+		}
+		keep = append(keep, part)
+	}
+	return strings.Join(keep, "&")
 }
 
 // QueryKeys returns the decoded, sorted, de-duplicated query keys.

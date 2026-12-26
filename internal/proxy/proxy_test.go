@@ -354,6 +354,11 @@ func TestQueryAndBasicInjection(test *testing.T) {
 	if len(query["token"]) != 1 || query.Get("token") != canary+"-up" || query.Get("TOKEN") != "" || query.Get("a") != "1" || query.Get("b") != "2" {
 		test.Errorf("query = %q", received.URL.RawQuery)
 	}
+	// A copy behind ";" goes as well: some upstreams split there.
+	testHarness.get(testHarness.proxyURL(upstream, "/v1/ws?a=1;token=mine;c=3&b=2;Token=mine"), "a")
+	if got := echo.lastRequest().URL.RawQuery; got != "a=1;c=3&b=2&token="+canary+"-up" {
+		test.Errorf("query with \";\" = %q", got)
+	}
 	user, password, present := received.BasicAuth()
 	if !present || user != "x-access-token" || password != canary+"-up" || len(received.Header.Values("Authorization")) != 1 {
 		test.Errorf("basic auth wrong")

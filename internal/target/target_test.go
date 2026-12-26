@@ -141,6 +141,27 @@ func TestQueryParts(test *testing.T) {
 	}
 }
 
+// A parameter goes behind ";" too; what stays keeps its spelling.
+func TestRemoveQuery(test *testing.T) {
+	isToken := func(key string) bool { return key == "token" }
+	for rawQuery, want := range map[string]string{
+		"":                          "",
+		"a=1&token=x&b=2":           "a=1&b=2",
+		"a=1;token=x&b=2":           "a=1&b=2",
+		"a=1;token=x;c=3&b=2":       "a=1;c=3&b=2",
+		"a=1;%74oken=x":             "a=1",
+		"token=x;a=1&b=2":           "b=2",
+		"token;a=1":                 "a=1",
+		"token=x":                   "",
+		"a=1;;b=2&&c;":              "a=1;;b=2&&c;",
+		"a=token;b=token%3Btoken=1": "a=token;b=token%3Btoken=1",
+	} {
+		if got := RemoveQuery(rawQuery, isToken); got != want {
+			test.Errorf("RemoveQuery(%q) = %q, want %q", rawQuery, got, want)
+		}
+	}
+}
+
 // A port has one spelling: decimal, 1 to 65535, no sign, no leading zero.
 func TestParsePort(test *testing.T) {
 	for text, want := range map[string]int{"1": 1, "80": 80, "443": 443, "65535": 65535} {
@@ -175,6 +196,30 @@ func TestSegmentHelpers(test *testing.T) {
 			test.Errorf("HasControlCharacter(%q) = %v", text, got)
 		}
 	}
+}
+
+func FuzzRemoveQuery(fuzzTarget *testing.F) {
+	for _, seed := range []string{"a=1;token=x&b=2", "token;a=1", "%74oken=x;;&", "a;token=1&=;"} {
+		fuzzTarget.Add(seed)
+	}
+	isToken := func(key string) bool { return strings.EqualFold(key, "token") }
+	fuzzTarget.Fuzz(func(test *testing.T, rawQuery string) {
+		remaining := RemoveQuery(rawQuery, isToken)
+		// Neither way of splitting finds the parameter afterwards.
+		for key, part := range QueryParts(remaining) {
+			if isToken(key) {
+				test.Fatalf("%q left %q", rawQuery, remaining)
+			}
+			for inner := range strings.SplitSeq(part, ";") {
+				if isToken(queryKey(inner)) {
+					test.Fatalf("%q left %q", rawQuery, remaining)
+				}
+			}
+		}
+		if RemoveQuery(rawQuery, func(string) bool { return false }) != rawQuery {
+			test.Fatalf("%q changed although nothing was removed", rawQuery)
+		}
+	})
 }
 
 func FuzzParse(fuzzTarget *testing.F) {

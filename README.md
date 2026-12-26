@@ -126,7 +126,7 @@ Rules that could tie are a load error: same agent and target, overlapping method
 | Kind | Example | Behaviour |
 |---|---|---|
 | `header` | `{header: Authorization, value: "Bearer {secret}"}` | removes every client value, then sets it; not for `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Upgrade`, `TE`, `Trailer`, `Proxy-*` |
-| `query` | `{query: token, value: "{secret}"}` | removes the parameter (case-insensitive), then appends it |
+| `query` | `{query: token, value: "{secret}"}` | removes the parameter (case-insensitive, also behind `;`), then appends it |
 | `ws_subprotocol` | `{ws_subprotocol: "bearer.{secret}"}` | sets `Sec-WebSocket-Protocol` (needs `websocket: true`) |
 | `basic` | `{basic: {user: x-access-token, password: "{secret}"}}` | sets `Authorization: Basic …` |
 
@@ -134,7 +134,7 @@ Never into request bodies or WebSocket frames: where the agent writes content, t
 
 **Credentials of the client.** A rule that injects a secret sends no other credential: where the client's own would win, the host would open an account the rule never meant. Removed on such rules:
 - request headers `Cookie`, `X-JFrog-Art-Api`, `Ocp-Apim-Subscription-Key`, `X-Functions-Key`, `DD-Application-Key`, and every header whose name contains `auth` (`Authorization`, `X-Sentry-Auth`; not `author` or `Npm-Auth-Type`), `token`, `api-key`, `apikey`, `api_key`, `access-key`, `accesskey`, `master-key`, `secret`, `password`, `passwd` or `credential`;
-- query parameters `access_token`, `private_token`, `job_token`, `token`, `auth_token`, `oauth_token`, `api_key`, `apikey`, `api-key`, `key`, `password`, `client_secret`, `sig`, `X-Amz-Signature`, `X-Amz-Security-Token`, `X-Goog-Signature` (whole names, any case: `page_token` stays);
+- query parameters `access_token`, `private_token`, `job_token`, `token`, `auth_token`, `oauth_token`, `api_key`, `apikey`, `api-key`, `key`, `password`, `client_secret`, `sig`, `X-Amz-Signature`, `X-Amz-Security-Token`, `X-Goog-Signature` (whole names, any case: `page_token` stays), also behind `;`, where some upstreams split a query too;
 - `Sec-WebSocket-Protocol` entries longer than 40 characters (`bearer.<token>`);
 - `Set-Cookie` in the response: a session opened with the secret could not be masked later.
 

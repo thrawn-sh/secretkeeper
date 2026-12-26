@@ -62,13 +62,9 @@ func removeQuery(rawQuery string, names []string) string {
 	if rawQuery == "" || len(names) == 0 {
 		return rawQuery
 	}
-	var keep []string
-	for key, part := range target.QueryParts(rawQuery) {
-		if !slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(key, name) }) {
-			keep = append(keep, part)
-		}
-	}
-	return strings.Join(keep, "&")
+	return target.RemoveQuery(rawQuery, func(key string) bool {
+		return slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(key, name) })
+	})
 }
 
 // redactSet holds every secret and the "user:password" of basic injections.

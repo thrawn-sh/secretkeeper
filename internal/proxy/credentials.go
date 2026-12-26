@@ -124,18 +124,16 @@ func (policy credentialPolicy) clientCredentials(header http.Header, rawQuery, t
 		}
 	}
 	if rawQuery != "" {
-		var keep []string
-		for key, part := range target.QueryParts(rawQuery) {
+		forwardedQuery = target.RemoveQuery(rawQuery, func(key string) bool {
 			lowerKey := strings.ToLower(key)
-			if credentialQuery[lowerKey] && !policy.query[lowerKey] {
-				if name := "?" + lowerKey; !slices.Contains(dropped, name) {
-					dropped = append(dropped, name)
-				}
-				continue
+			if !credentialQuery[lowerKey] || policy.query[lowerKey] {
+				return false
 			}
-			keep = append(keep, part)
-		}
-		forwardedQuery = strings.Join(keep, "&")
+			if name := "?" + lowerKey; !slices.Contains(dropped, name) {
+				dropped = append(dropped, name)
+			}
+			return true
+		})
 	}
 	slices.Sort(dropHeaders)
 	slices.Sort(dropped)

@@ -178,6 +178,19 @@ func TestCredentialNames(test *testing.T) {
 	}
 }
 
+// An upstream that splits a query at ";" finds a credential there too.
+func TestCredentialsBehindSemicolon(test *testing.T) {
+	policy := newCredentialPolicy(&config.Rule{
+		Inject:             []config.Inject{{Kind: config.InjectHeader, Name: "Authorization"}},
+		Secrets:            []*secret.Value{secret.New("up", []byte("a-value-nobody-sends"))},
+		ForwardCredentials: config.ForwardCredentials{Query: []string{"sig"}},
+	})
+	_, _, forwarded, dropped := policy.clientCredentials(http.Header{}, "a=1;access_token=x&b=2;KEY=y;c=3&d=4;sig=z", "Proxy-Authorization")
+	if forwarded != "a=1&b=2;c=3&d=4;sig=z" || !slices.Equal(dropped, []string{"?access_token", "?key"}) {
+		test.Errorf("forwarded %q, dropped %q", forwarded, dropped)
+	}
+}
+
 func TestSubprotocolCredentials(test *testing.T) {
 	loaded := []*secret.Value{secret.New("up", []byte("a-value-nobody-sends"))}
 	secretRule := &config.Rule{Inject: []config.Inject{{Kind: config.InjectHeader, Name: "Authorization"}}, Secrets: loaded}
