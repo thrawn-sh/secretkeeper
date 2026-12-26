@@ -16,12 +16,15 @@ import (
 
 // Credential headers whose name does not say so.
 var credentialHeaders = map[string]bool{
-	"authorization": true, "cookie": true, "x-registry-auth": true, "x-jfrog-art-api": true,
+	"cookie": true, "x-jfrog-art-api": true,
 	"ocp-apim-subscription-key": true, "x-functions-key": true, "dd-application-key": true,
 }
 
-// Anywhere in the lower-case name: Private-Token, X-Api-Key, X-Auth-Token.
-var credentialHeaderParts = []string{"token", "api-key", "apikey", "api_key", "x-auth-", "secret", "password", "passwd", "credential"}
+// No credential despite "auth": npm names its login method with every request.
+var harmlessHeaders = map[string]bool{"npm-auth-type": true}
+
+// Anywhere in the lower-case name: Private-Token, X-Api-Key, X-Access-Key.
+var credentialHeaderParts = []string{"token", "api-key", "apikey", "api_key", "access-key", "accesskey", "master-key", "secret", "password", "passwd", "credential"}
 
 // Whole names in lower case: "page_token" and "continuationToken" are paging.
 var credentialQuery = map[string]bool{
@@ -38,7 +41,10 @@ const maximumSubprotocolLength = 40
 
 func isCredentialHeader(name string) bool {
 	lowerName := strings.ToLower(name)
-	if credentialHeaders[lowerName] {
+	if harmlessHeaders[lowerName] {
+		return false
+	}
+	if credentialHeaders[lowerName] || containsAuth(lowerName) {
 		return true
 	}
 	for _, part := range credentialHeaderParts {
@@ -47,6 +53,20 @@ func isCredentialHeader(name string) bool {
 		}
 	}
 	return false
+}
+
+// containsAuth finds "auth" as in Authorization and X-Sentry-Auth, not as in X-Author.
+func containsAuth(lowerName string) bool {
+	for {
+		_, following, found := strings.Cut(lowerName, "auth")
+		if !found {
+			return false
+		}
+		if !strings.HasPrefix(following, "or") || strings.HasPrefix(following, "oriz") || strings.HasPrefix(following, "oris") {
+			return true
+		}
+		lowerName = following
+	}
 }
 
 // credentialPolicy says which client credentials a rule drops.

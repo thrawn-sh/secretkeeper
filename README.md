@@ -133,7 +133,7 @@ Rules that could tie are a load error: same agent and target, overlapping method
 Never into request bodies or WebSocket frames: where the agent writes content, that would publish the token.
 
 **Credentials of the client.** A rule that injects a secret sends no other credential: where the client's own would win, the host would open an account the rule never meant. Removed on such rules:
-- request headers `Authorization`, `Cookie`, `X-Registry-Auth`, `X-JFrog-Art-Api`, `Ocp-Apim-Subscription-Key`, `X-Functions-Key`, `DD-Application-Key`, and every header whose name contains `token`, `api-key`, `apikey`, `api_key`, `x-auth-`, `secret`, `password`, `passwd` or `credential`;
+- request headers `Cookie`, `X-JFrog-Art-Api`, `Ocp-Apim-Subscription-Key`, `X-Functions-Key`, `DD-Application-Key`, and every header whose name contains `auth` (`Authorization`, `X-Sentry-Auth`; not `author` or `Npm-Auth-Type`), `token`, `api-key`, `apikey`, `api_key`, `access-key`, `accesskey`, `master-key`, `secret`, `password`, `passwd` or `credential`;
 - query parameters `access_token`, `private_token`, `job_token`, `token`, `auth_token`, `oauth_token`, `api_key`, `apikey`, `api-key`, `key`, `password`, `client_secret`, `sig`, `X-Amz-Signature`, `X-Amz-Security-Token`, `X-Goog-Signature` (whole names, any case: `page_token` stays);
 - `Sec-WebSocket-Protocol` entries longer than 40 characters (`bearer.<token>`);
 - `Set-Cookie` in the response: a session opened with the secret could not be masked later.

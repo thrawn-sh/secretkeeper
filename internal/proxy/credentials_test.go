@@ -55,8 +55,9 @@ func TestClientCredentialsDropped(test *testing.T) {
 	own := map[string]string{
 		"Authorization": "Bearer foreign-key", "Cookie": "session=foreign-session", "Private-Token": "foreign-token",
 		"X-Custom-Token": "foreign-custom", "X-Auth-Email": "foreign@example.org", "Ocp-Apim-Subscription-Key": "foreign-subscription",
+		"X-Authorization": "Bearer foreign-bearer", "X-Sentry-Auth": "sentry_key=foreign-sentry",
 	}
-	harmless := map[string]string{"Idempotency-Key": "k1", "X-Other": "o", "Anthropic-Version": "2023-06-01"}
+	harmless := map[string]string{"Idempotency-Key": "k1", "X-Other": "o", "Anthropic-Version": "2023-06-01", "X-Author": "someone"}
 	const query = "access_token=foreign-access&page_token=p&KEY=foreign-key&q=1"
 	send := func(path string) (recordedRequest, *reply) {
 		test.Helper()
@@ -100,7 +101,7 @@ func TestClientCredentialsDropped(test *testing.T) {
 	}
 	logs := testHarness.logs.String()
 	if !strings.Contains(logs, `"event":"security.credential_dropped"`) ||
-		!strings.Contains(logs, `"names":["?access_token","?key","Authorization","Cookie","Ocp-Apim-Subscription-Key","Private-Token","X-Auth-Email","X-Custom-Token"]`) ||
+		!strings.Contains(logs, `"names":["?access_token","?key","Authorization","Cookie","Ocp-Apim-Subscription-Key","Private-Token","X-Auth-Email","X-Authorization","X-Custom-Token","X-Sentry-Auth"]`) ||
 		!strings.Contains(logs, `"rule":"up/strict"`) {
 		test.Errorf("drop not logged: %s", logs)
 	}
@@ -117,7 +118,8 @@ func TestClientCredentialsDropped(test *testing.T) {
 
 	// Without a secret nothing is dropped.
 	received, response = send("/plain/x")
-	check(received, []string{"Authorization", "Cookie", "Private-Token", "X-Custom-Token", "X-Auth-Email", "Ocp-Apim-Subscription-Key"}, query)
+	check(received, []string{"Authorization", "Cookie", "Private-Token", "X-Custom-Token", "X-Auth-Email", "Ocp-Apim-Subscription-Key",
+		"X-Authorization", "X-Sentry-Auth"}, query)
 	if received.header.Get("X-Api-Key") != "" || len(response.Header.Values("Set-Cookie")) != 1 {
 		test.Errorf("rule without a secret: key %q, cookies %q", received.header.Get("X-Api-Key"), response.Header.Values("Set-Cookie"))
 	}
@@ -161,13 +163,15 @@ func TestDroppedCredentialFailsClosed(test *testing.T) {
 func TestCredentialNames(test *testing.T) {
 	for _, name := range []string{"Authorization", "Cookie", "X-Api-Key", "Api-Key", "X-Goog-Api-Key", "Private-Token", "Job-Token", "Deploy-Token",
 		"X-Auth-Token", "X-Auth-Key", "X-Amz-Security-Token", "X-Vault-Token", "Dd-Api-Key", "Dd-Application-Key", "X-Functions-Key",
-		"X-Client-Secret", "X-Registry-Auth", "X-Csrf-Token"} {
+		"X-Client-Secret", "X-Registry-Auth", "X-Csrf-Token", "X-Authorization", "X-Emby-Authorization", "Authorisation", "Authentication",
+		"X-Sentry-Auth", "X-Auth", "X-Auth-Email", "X-Goog-Authuser", "X-Author-Auth", "X-Access-Key", "Accesskey", "X-Master-Key"} {
 		if !isCredentialHeader(name) {
 			test.Errorf("%s is not seen as a credential", name)
 		}
 	}
 	for _, name := range []string{"Idempotency-Key", "Sec-Websocket-Key", "Sec-Websocket-Protocol", "Content-Type", "Accept", "User-Agent",
-		"Anthropic-Version", "Anthropic-Beta", "Openai-Organization", "X-Stainless-Retry-Count", "X-Github-Api-Version", "X-Goog-Api-Client", "X-Author"} {
+		"Anthropic-Version", "Anthropic-Beta", "Openai-Organization", "X-Stainless-Retry-Count", "X-Github-Api-Version", "X-Goog-Api-Client",
+		"X-Author", "X-Authored-By", "Authority", "Npm-Auth-Type"} {
 		if isCredentialHeader(name) {
 			test.Errorf("%s is seen as a credential", name)
 		}
