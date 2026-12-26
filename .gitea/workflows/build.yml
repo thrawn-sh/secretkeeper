@@ -92,13 +92,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@main
 
-      # pushed from main only (latest, commit time, short SHA); elsewhere built only
+      # pushed from main only; no commit-time tag, it would show when work was done
       - name: Build and publish image
         uses: actions/build-image@main
         with:
           image: shadowhunt/secretkeeper
           dockerfile: Containerfile
           registry: docker.io
+          tags: latest|${{ env.SH_SHORT_SHA }}
         env:
           DOCKER_USER: ${{ secrets.DOCKER_USER }}
           DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
