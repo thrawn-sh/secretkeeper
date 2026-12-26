@@ -1,6 +1,6 @@
 name: Build secretkeeper
 
-# Checks and an image build; nothing is published (no push, no release).
+# Checks and an image build; main publishes the image to Docker Hub.
 
 on:
   push:
@@ -92,11 +92,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@main
 
-      # build only, so base image updates (renovate) are tested; never pushed
-      - name: Build image
+      # pushed from main only (latest, commit time, short SHA); elsewhere built only
+      - name: Build and publish image
         uses: actions/build-image@main
         with:
           image: shadowhunt/secretkeeper
           dockerfile: Containerfile
-          tags: ci
-          push: "false"
+          registry: docker.io
+        env:
+          DOCKER_USER: ${{ secrets.DOCKER_USER }}
+          DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}

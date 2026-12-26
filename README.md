@@ -371,7 +371,7 @@ $> mise run check-isolation      # real podman networks: the agent only gets out
 - Built from `git archive` with all timestamps set to 0 and without the buildah version label: the same revision gives the same image ID.
 - The base image is pinned by digest. The runtime image is `scratch` with the static binary and the CA certificates, runs as UID 65532 and has a health check (`secretkeeper health`).
 - [`deploy/compose.example.yaml`](deploy/compose.example.yaml): read-only root file system, all capabilities dropped, `no-new-privileges`, an init process, memory, PID and CPU limits, logs to journald under a fixed tag, one `internal: true` network per zone.
-- CI builds the image on every push and never publishes it.
+- CI builds the image on every push. Pushes to `main` publish it as `docker.io/shadowhunt/secretkeeper` (`latest`, commit time, short SHA); that build is not the reproducible one above.
 
 ## Setup tools
 [mise](https://mise.jdx.dev) installs Go and the linters as pinned in `mise.toml`, and writes the git hooks:
