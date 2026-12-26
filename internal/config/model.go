@@ -171,7 +171,11 @@ type Rule struct {
 	// ForwardCredentials lists the client credentials that pass although
 	// the rule injects a secret.
 	ForwardCredentials ForwardCredentials
-	agentSet           map[string]bool
+	// WebSocket allows a request of the rule to become a WebSocket. After
+	// the upgrade the proxy passes bytes through without reading them, so
+	// nothing is scanned for secrets; a rule has to ask for that.
+	WebSocket bool
+	agentSet  map[string]bool
 }
 
 // ForwardCredentials are the exceptions of a rule that injects a secret:

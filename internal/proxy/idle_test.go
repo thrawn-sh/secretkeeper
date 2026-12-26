@@ -114,7 +114,7 @@ func TestWebSocketIdleTimeout(test *testing.T) {
 		}
 		_, _ = io.Copy(io.Discard, connection)
 	}), false)
-	testHarness := newHarness(test, basicService(upstreamPort(upstream), ""), harnessOptions{roots: roots, tunnelIdleTimeout: 200 * time.Millisecond})
+	testHarness := newHarness(test, basicService(upstreamPort(upstream), "    websocket: true"), harnessOptions{roots: roots, tunnelIdleTimeout: 200 * time.Millisecond})
 	base := "/wss/127.0.0.1/" + upstreamPort(upstream) + "/v1/"
 
 	// The agent sends nothing for longer than the timeout, the upstream

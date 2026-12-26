@@ -360,6 +360,13 @@ func (server *Server) ServeHTTP(responseWriter http.ResponseWriter, request *htt
 			server.deny(responseWriter, details, http.StatusForbidden, "security.upgrade_denied", "upgrade_denied", "only WebSocket upgrades are allowed")
 			return
 		}
+		// After the 101 the bytes pass in both directions without being
+		// read, so no response is scanned for secrets there. The rule that
+		// handles the request has to allow that itself.
+		if !match.Rule.WebSocket {
+			server.deny(responseWriter, details, http.StatusForbidden, "security.upgrade_denied", "websocket_not_allowed", "the rule does not allow WebSockets")
+			return
+		}
 	}
 
 	if match.GitOperation == gitproto.ReceivePack {

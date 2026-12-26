@@ -170,7 +170,7 @@ func TestOpenLines(test *testing.T) {
 	}
 
 	upstream, roots := tlsUpstream(test, webSocketUpstream(), false)
-	socketHarness := newHarness(test, basicService(upstreamPort(upstream), ""), harnessOptions{roots: roots})
+	socketHarness := newHarness(test, basicService(upstreamPort(upstream), "    websocket: true"), harnessOptions{roots: roots})
 	socket, reader, status := upgrade(test, socketHarness, "/wss/127.0.0.1/"+upstreamPort(upstream)+"/v1/socket")
 	if status != http.StatusSwitchingProtocols {
 		test.Fatalf("WebSocket: status %d", status)
@@ -214,7 +214,7 @@ func TestOpenLinesFailClosed(test *testing.T) {
 
 	upstream, roots := tlsUpstream(test, webSocketUpstream(), false)
 	socketLog := &failingWriter{}
-	socketHarness := newHarness(test, basicService(upstreamPort(upstream), ""), harnessOptions{roots: roots, extraLogOutput: socketLog})
+	socketHarness := newHarness(test, basicService(upstreamPort(upstream), "    websocket: true"), harnessOptions{roots: roots, extraLogOutput: socketLog})
 	socketLog.setFail(true)
 	if _, _, status = upgrade(test, socketHarness, "/wss/127.0.0.1/"+upstreamPort(upstream)+"/v1/socket"); status != http.StatusServiceUnavailable {
 		test.Errorf("WebSocket without the open line: status %d, want 503", status)

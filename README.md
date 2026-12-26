@@ -58,7 +58,7 @@ http://<proxy>/<scheme>/<host>/<port>/<path>?<query>
 
 The agent token is accepted in `Proxy-Authorization` (`Bearer`, or `Basic` with the token as user or password), `x-api-key`, `Authorization`, `x-goog-api-key` or `api-key`, in this order: the proxy's own header, then the headers in which API clients send their key. With `sources`, an agent's token only works from those addresses (`security.source_mismatch` otherwise); `check` warns about agents without it, because the token then works for whoever reads it. The header that carried it is removed, and every header value containing something shaped like a `skp_` token is dropped before forwarding. Tokens the agent writes into the query or body are not touched.
 
-Method and path override headers (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`, `X-Original-URL`, `X-Rewrite-URL`) are removed, because some upstream frameworks would apply them after the rule check. `Upgrade` is only allowed as `websocket`. The proxy URL may then say `wss` or `https`: clients that derive the WebSocket URL from an HTTP base URL keep `https`, and a rule for an `https` target covers `wss` anyway.
+Method and path override headers (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`, `X-Original-URL`, `X-Rewrite-URL`) are removed, because some upstream frameworks would apply them after the rule check. `Upgrade` is only allowed as `websocket`, and only on a rule with `websocket: true` (`security.upgrade_denied` otherwise): after the upgrade secretkeeper passes bytes through without reading them, so nothing of a WebSocket is scanned for secrets, and a rule has to ask for that. The proxy URL may then say `wss` or `https`: clients that derive the WebSocket URL from an HTTP base URL keep `https`, and a rule for an `https` target covers `wss` anyway.
 
 Each agent may have at most `max_concurrent_requests` requests open at the same time (default 64, set per agent); open streams, WebSockets and `CONNECT` tunnels count until they close. Beyond that the proxy answers `429` with `Retry-After`.
 
@@ -87,8 +87,9 @@ Global: `version`, `listen`, `log`, `agents`, `egress`. Everything about a servi
 | `broad_secret` | ✓ | ✓ | required for `**` targets that inject a secret |
 | `allow_encoded_slash` | ✓ | ✓ | let `*` in paths match a segment with `%2F`/`%5C` (GitLab `projects/group%2Fproject`) |
 | `forward_credentials` | ✓ | ✓ | credentials of the client that pass although the rule injects a secret, see "Credentials of the client" |
+| `websocket` | ✓ | ✓ | lets a request of the rule become a WebSocket (default `false`); its frames are not scanned for secrets. A `wss` or `ws` target needs it |
 
-¹ Simple form: a service without `rules` can carry `methods`/`paths`/`git` itself and is its own only rule. Rules inherit `agents`, `target(s)`, `inject`, `private_cidrs`, `ca_file`, `rewrite_responses`, `log_path`, `broad_secret`, `allow_encoded_slash` and `forward_credentials` from their service.
+¹ Simple form: a service without `rules` can carry `methods`/`paths`/`git` itself and is its own only rule. Rules inherit `agents`, `target(s)`, `inject`, `private_cidrs`, `ca_file`, `rewrite_responses`, `log_path`, `broad_secret`, `allow_encoded_slash`, `forward_credentials` and `websocket` from their service.
 
 **Strict loading.** YAML 1.2 values only (`yes`/`no`/`on`/`off` must be quoted), unknown fields, anchors, aliases, tags, merge keys, duplicate keys and keys without a value (`inject:`; write `inject: []`) are errors, and so is a service without any grant. `TRACE` and `TRACK` are not allowed in `methods` and never forwarded: they echo the injected secret back. Any problem rejects the whole file, and secretkeeper does not start.
 
@@ -98,7 +99,7 @@ Global: `version`, `listen`, `log`, `agents`, `egress`. Everything about a servi
 
 **Precedence.** Matching has two steps. First the host: among the agent's rules whose target matches (scheme, port, host), only the most specific host level counts: exact host before `*` before `**`, then more fixed labels (`**.eu.example.com` before `**.example.com`). Then the path: among the rules of that level, the most specific path or repository pattern wins. A host with rules of its own is decided by them alone; a wildcard rule never adds methods, paths or a different secret to it. With `api.example.com` allowing `GET /v1/` and `**.example.com` allowing more, a `DELETE` on `api.example.com` is denied (`reason: host_shadowed`). Rules of other agents never shadow. `secretkeeper check` lists every such shadowing as a warning. Two rules that could match one request equally (same agent and target, equally specific path or repository patterns that overlap, such as `/repos/*/issues` and `/repos/acme/*`, with overlapping methods) are a load error.
 
-**Hosts shadow, paths do not.** Below the host level, rules only add: a request passes when any rule of that host level allows it, and the most specific pattern only decides which rule, and so which secret, handles a request that several allow. A narrower path with fewer methods, or a repository pattern without `push_refs`, takes nothing away from a broader rule on the same host. With `org/*` (fetch and push) and `org/protected` (fetch only), a push to `org/protected` passes through the first rule. To keep something out, do not grant it broadly: list the paths or repositories that may be written. The refs of a push are the one thing the most specific rule limits, because a rule that allows pushing at all decides alone: with `org/*` (`refs/heads/*`) and `org/tools` (`refs/heads/agent/*`), pushes to `org/tools` are held to the second list. `secretkeeper check` warns wherever a broader rule still allows something on the paths or repositories of a narrower rule that the narrower rule does not grant itself: other methods, or push next to fetch. If that is meant, grant it in the narrower rule too (`GET /notes/` and `GET, PUT /notes/agent/` rather than `PUT /notes/agent/`): the warning stops, and each rule says what holds on its paths.
+**Hosts shadow, paths do not.** Below the host level, rules only add: a request passes when any rule of that host level allows it, and the most specific pattern only decides which rule, and so which secret, handles a request that several allow. A narrower path with fewer methods, or a repository pattern without `push_refs`, takes nothing away from a broader rule on the same host. With `org/*` (fetch and push) and `org/protected` (fetch only), a push to `org/protected` passes through the first rule. To keep something out, do not grant it broadly: list the paths or repositories that may be written. Two things are up to the rule that handles a request alone. The refs of a push, because a rule that allows pushing at all decides alone: with `org/*` (`refs/heads/*`) and `org/tools` (`refs/heads/agent/*`), pushes to `org/tools` are held to the second list. And a WebSocket: it opens only if that rule has `websocket: true`, whatever a broader rule says. `secretkeeper check` warns wherever a broader rule still allows something on the paths or repositories of a narrower rule that the narrower rule does not grant itself: other methods, or push next to fetch. If that is meant, grant it in the narrower rule too (`GET /notes/` and `GET, PUT /notes/agent/` rather than `PUT /notes/agent/`): the warning stops, and each rule says what holds on its paths.
 
 **Inject.**
 
@@ -106,7 +107,7 @@ Global: `version`, `listen`, `log`, `agents`, `egress`. Everything about a servi
 |---|---|---|
 | `header` | `{header: Authorization, value: "Bearer {secret}"}` | removes every client value, then sets it; `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Upgrade`, `TE`, `Trailer`, `Proxy-*` cannot be injected |
 | `query` | `{query: token, value: "{secret}"}` | removes the parameter (case-insensitive), then appends it |
-| `ws_subprotocol` | `{ws_subprotocol: "bearer.{secret}"}` | sets `Sec-WebSocket-Protocol` |
+| `ws_subprotocol` | `{ws_subprotocol: "bearer.{secret}"}` | sets `Sec-WebSocket-Protocol` (the WebSocket itself needs `websocket: true` on the rule) |
 | `basic` | `{basic: {user: x-access-token, password: "{secret}"}}` | sets `Authorization: Basic …` |
 
 Never into request bodies or websocket frames: on hosts where the agent writes content (issues, comments), that would publish the token.
@@ -137,7 +138,7 @@ Push options (`git push -o …`) are refused unless the rule lists them in `push
 - Scanning streams: everything up to the last line break is passed on at once, so line-based streams (SSE, NDJSON) are not delayed. The end of an unfinished line waits for the next data or the end of the body: a secret could continue there. How much waits depends only on line breaks and lengths, never on whether the bytes look like a secret; otherwise the sizes of the chunks would tell the agent how much of a guess was right.
 - All secrets are searched in one pass, so a response costs the same with one secret loaded or with a thousand ([`bench/README.md`](bench/README.md)). The time of a scan is not constant, but what it can show is bounded. An agent that gets its own text returned can find out whether some loaded secret, in one of the encodings, begins with four bytes of its choice (that reaches the first five bytes of a secret), and how far a text follows a start that three or more secrets have in common, up to the first byte in which they differ (the prefix of a vendor's keys). From there on a comparison is all or nothing over 64 bytes: the time never tells how many bytes of a guess were right.
 - On rules that inject a secret, `Set-Cookie` is removed unless the rule lists it in `forward_credentials`.
-- Informational responses (`100`, `103`) are not passed on; their headers would bypass the masking. WebSocket frames after `101` are not scanned.
+- Informational responses (`100`, `103`) are not passed on; their headers would bypass the masking. WebSocket frames after `101` are not scanned, which is why a WebSocket only opens on a rule with `websocket: true`.
 - Responses have no total timeout, streams may run for hours. What ends them is silence: the upstream gets `listen.response_idle_seconds` (default 900, a quarter of an hour) for the response header and may be silent for as long in the middle of a body; then the response is cut (`upstream.timeout`, `reason: idle`) and the agent's slot is free again. An LLM request without streaming sends nothing until the answer is complete, so do not set it below the longest answer you expect. A WebSocket without traffic in either direction for `listen.tunnel_idle_seconds` (default 300) is closed, like a tunnel.
 - The proxy never follows redirects itself.
 
@@ -223,7 +224,7 @@ NO_PROXY=secretkeeper
 
 What to know per client:
 - **Claude Code:** the domain check of its WebFetch tool goes to `api.anthropic.com` directly and fails in an isolated network; `skipWebFetchPreflight` in its settings turns the check off.
-- **Codex CLI:** with a provider entry as above it keeps to HTTP. Its built-in OpenAI provider (`openai_base_url`) tries a WebSocket on `/v1/responses` first: allow `GET` on that path as well, or it gets `403` there. WebSocket frames are not scanned for secrets.
+- **Codex CLI:** with a provider entry as above it keeps to HTTP. Its built-in OpenAI provider (`openai_base_url`) tries a WebSocket on `/v1/responses` first: give it a rule with `GET` on that path and `websocket: true`, or it gets `403` there. WebSocket frames are not scanned for secrets.
 - **Gemini and Azure OpenAI clients** send the key as `x-goog-api-key` and `api-key`; the token is accepted in both, and the rule injects the real key into the same header.
 - **Hermes Agent** also has a messaging gateway and tool backends with hosts of their own. A Telegram bot token is part of the URL path, where secretkeeper cannot inject.
 - **Any client:** what it sends besides the API key is its own: a rule that injects a secret drops other credentials (see "Credentials of the client").
@@ -282,7 +283,7 @@ At level `debug` a class adds lines that explain what the proxy did. They name r
 | `security.bad_target` | security | target not in proxy form or not normalized (`reason`: `userinfo`, `encoded_host`, `dot_segment`, `bad_port`, `bad_escape` for paths Go would escape again, …) |
 | `security.ssrf_blocked` | security | target resolves to a private address without allowance |
 | `security.plain_with_secret` | security | secret over `http`/`ws` |
-| `security.upgrade_denied` | security | `Upgrade` other than `websocket` |
+| `security.upgrade_denied` | security | `Upgrade` other than `websocket` (`reason: upgrade_denied`), or a WebSocket on a rule without `websocket: true` (`websocket_not_allowed`) |
 | `security.git_ref_denied` | security | push refused: a ref that is not allowed (`reason: ref_not_allowed`, with `ref`), a push option the rule does not list (`push_option_not_allowed`, with the name as `option`), or a body that cannot be checked (`push_encoded`, `push_unreadable`) |
 | `security.credential_dropped` | security | the client sent credentials of its own to a rule that injects a secret; they were not forwarded (`names`, `count`) |
 | `security.egress_denied` | security | `CONNECT` denied (`bad_port`, `bad_host`, `not_allowed`, `service_host`, `private_target`) or tunnel closed after the ClientHello (`not_tls`, `sni_mismatch`, `ech`, with `server_name`) |
@@ -366,6 +367,7 @@ There are no releases yet. Changes of December 2026 that need action on an exist
 - A secret shorter than 20 bytes needs `allow_short_secret: true` on its service.
 - One source address may hold a quarter of `listen.max_connections` (`listen.max_connections_per_source`), and an agent may send 300 requests per minute unless it sets `max_requests_per_minute`.
 - A response whose upstream is silent for 15 minutes is cut; a WebSocket without traffic is closed after 5 minutes (`listen.response_idle_seconds`, `listen.tunnel_idle_seconds`).
+- A WebSocket only opens on a rule with `websocket: true`; a `wss` or `ws` target without it is a load error.
 - `check` warns about agents without `sources` and about everything a broader rule still allows on the paths of a narrower one. Run it before the restart.
 
 ## License

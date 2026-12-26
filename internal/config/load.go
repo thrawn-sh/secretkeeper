@@ -469,6 +469,7 @@ type effective struct {
 	broadSecret        *bool
 	allowEncodedSlash  *bool
 	forwardCredentials *[]string
+	webSocket          *bool
 }
 
 func inherit(service, rule *rawCommon) effective {
@@ -484,6 +485,7 @@ func inherit(service, rule *rawCommon) effective {
 		broadSecret:        service.BroadSecret,
 		allowEncodedSlash:  service.AllowEncodedSlash,
 		forwardCredentials: service.ForwardCredentials,
+		webSocket:          service.WebSocket,
 	}
 	if rule == nil {
 		return result
@@ -517,6 +519,9 @@ func inherit(service, rule *rawCommon) effective {
 	}
 	if rule.ForwardCredentials != nil {
 		result.forwardCredentials = rule.ForwardCredentials
+	}
+	if rule.WebSocket != nil {
+		result.webSocket = rule.WebSocket
 	}
 	return result
 }
@@ -706,6 +711,7 @@ func (loader *loader) addRule(where, service, ruleID string, own *rawCommon, inh
 	}
 	broad := false
 	plain := false
+	socketTarget := ""
 	for _, targetText := range targetTexts {
 		ruleTarget, parseError := parseTarget(targetText)
 		if parseError != nil {
@@ -717,6 +723,9 @@ func (loader *loader) addRule(where, service, ruleID string, own *rawCommon, inh
 		}
 		if schemeClass(ruleTarget.Scheme) == "plain" {
 			plain = true
+		}
+		if socketTarget == "" && (ruleTarget.Scheme == "wss" || ruleTarget.Scheme == "ws") {
+			socketTarget = targetText
 		}
 		rule.Targets = append(rule.Targets, ruleTarget)
 	}
@@ -779,6 +788,15 @@ func (loader *loader) addRule(where, service, ruleID string, own *rawCommon, inh
 	}
 	if inherited.forwardCredentials != nil {
 		loader.compileForwardCredentials(where, *inherited.forwardCredentials, rule)
+	}
+
+	// websocket: a target that is only good for WebSockets on a rule that
+	// refuses them would fail at the first request instead of here.
+	if inherited.webSocket != nil {
+		rule.WebSocket = *inherited.webSocket
+	}
+	if socketTarget != "" && !rule.WebSocket {
+		loader.addProblem(where, "target %q: a wss or ws target needs websocket: true", socketTarget)
 	}
 
 	// grants (never inherited)

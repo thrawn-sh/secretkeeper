@@ -1111,7 +1111,9 @@ func TestSchemeAndPortValidation(test *testing.T) {
 		parseErrorText(test, service(targetURL))
 	}
 	for _, targetURL := range []string{"https://a.example.com:443", "http://a.example.com:80", "wss://a.example.com:1", "ws://a.example.com:65535"} {
-		mustParse(test, strings.TrimPrefix(service(targetURL), header))
+		// websocket: true is what a wss or ws target needs; the others
+		// may have it.
+		mustParse(test, strings.TrimPrefix(service(targetURL), header)+"    websocket: true\n")
 	}
 
 	for _, pattern := range []string{
@@ -1278,6 +1280,102 @@ func TestForwardCredentials(test *testing.T) {
 	} {
 		if got := parseErrorText(test, service(list)); !strings.Contains(got, want) {
 			test.Errorf("%s: error does not contain %q:\n%s", list, want, got)
+		}
+	}
+}
+
+// A WebSocket needs websocket: true on its rule. The field is inherited
+// like the others, and a target that is only good for WebSockets must not
+// sit on a rule that refuses them.
+func TestWebSocketField(test *testing.T) {
+	configuration := mustParse(test, `services:
+  - name: plain
+    agents: [personal]
+    target: https://plain.example.com:443
+    methods: [GET]
+    paths: [/]
+  - name: stream
+    agents: [personal]
+    target: https://stream.example.com:443
+    websocket: true
+    rules:
+      - name: inherited
+        methods: [GET]
+        paths: [/a/]
+      - name: "off"
+        websocket: false
+        methods: [GET]
+        paths: [/b/]
+  - name: api
+    agents: [personal]
+    target: https://api.example.com:443
+    rules:
+      - name: socket
+        websocket: true
+        methods: [GET]
+        paths: [/socket]
+      - name: rest
+        methods: [GET]
+        paths: [/v1/]
+  - name: socket-target
+    agents: [personal]
+    target: wss://socket.example.com:443
+    websocket: true
+    rules:
+      - name: socket
+        methods: [GET]
+        paths: [/socket]
+      - name: rest                   # its own target, so it may refuse them
+        target: https://socket.example.com:443
+        websocket: false
+        methods: [GET]
+        paths: [/v1/]
+`)
+	want := map[string]bool{
+		"plain": false, "stream/inherited": true, "stream/off": false, "api/socket": true, "api/rest": false,
+		"socket-target/socket": true, "socket-target/rest": false,
+	}
+	if len(configuration.Rules) != len(want) {
+		test.Fatalf("%d rules, want %d", len(configuration.Rules), len(want))
+	}
+	for _, rule := range configuration.Rules {
+		if allowed, known := want[rule.ID]; !known || rule.WebSocket != allowed {
+			test.Errorf("%s: WebSocket = %v", rule.ID, rule.WebSocket)
+		}
+	}
+
+	service := func(body string) string {
+		return header + "services:\n  - name: a\n    agents: [personal]\n" + body
+	}
+	simple := "    methods: [GET]\n    paths: [/]\n"
+	for name, testCase := range map[string]struct{ document, want string }{
+		"wss target": {
+			service("    target: wss://a.example.com:443\n" + simple),
+			`services[0] (a): target "wss://a.example.com:443": a wss or ws target needs websocket: true`,
+		},
+		"ws target": {
+			service("    target: ws://a.example.com:80\n" + simple),
+			`target "ws://a.example.com:80": a wss or ws target needs websocket: true`,
+		},
+		"switched off": {
+			service("    target: wss://a.example.com:443\n    websocket: false\n" + simple),
+			"needs websocket: true",
+		},
+		"one of several targets": {
+			service("    targets: [\"https://a.example.com:443\", \"wss://b.example.com:443\"]\n" + simple),
+			`target "wss://b.example.com:443": a wss or ws target needs websocket: true`,
+		},
+		"a rule that switches the inherited field off": {
+			service("    target: wss://a.example.com:443\n    websocket: true\n    rules:\n      - name: r\n        websocket: false\n        methods: [GET]\n        paths: [/]\n"),
+			`rules[0] (r): target "wss://a.example.com:443": a wss or ws target needs websocket: true`,
+		},
+		"not a boolean": {
+			service("    target: https://a.example.com:443\n    websocket: sometimes\n" + simple),
+			"into bool",
+		},
+	} {
+		if got := parseErrorText(test, testCase.document); !strings.Contains(got, testCase.want) {
+			test.Errorf("%s: error does not contain %q:\n%s", name, testCase.want, got)
 		}
 	}
 }

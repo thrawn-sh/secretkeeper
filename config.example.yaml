@@ -99,8 +99,8 @@ agents:
 
 # Each service is one self-contained block: target, secret, injection, rules.
 # Rules inherit agents, target(s), inject, private_cidrs, rewrite_responses, log_path,
-# broad_secret, allow_encoded_slash, forward_credentials from their service and may override
-# any of them.
+# broad_secret, allow_encoded_slash, forward_credentials, websocket from their service and
+# may override any of them.
 # paths: trailing "/" = prefix, "*" = exactly one path segment; "*" never matches a segment
 # with %2F unless allow_encoded_slash: true (GitLab /projects/group%2Fproject).
 # A rule that injects a secret forwards that credential only: Authorization, Cookie and other
@@ -144,6 +144,12 @@ services:
       - name: models
         methods: [GET]
         paths: [/v1/models]
+      # A WebSocket only opens on a rule that says so: after the upgrade nothing is
+      # scanned for secrets. The built-in OpenAI provider of Codex CLI tries one here.
+      # - name: responses-socket
+      #   websocket: true
+      #   methods: [GET]
+      #   paths: [/v1/responses]
 
   - name: gemini                  # the key travels as x-goog-api-key
     agents: [personal]

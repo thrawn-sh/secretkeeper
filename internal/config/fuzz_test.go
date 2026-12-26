@@ -34,6 +34,7 @@ func FuzzParse(fuzzTarget *testing.F) {
 		header + "services:\n  - name: g\n    agents: [personal, work]\n    targets: [\"https://git.example.com:443\", \"http://10.0.0.5:3000\"]\n    private_cidrs: [10.0.0.5/32]\n    inject: []\n    git: {repos: [org/*, \"*/repo\"], fetch: true, push_refs: [refs/heads/agent/*], push_options: [ci.skip]}\n",
 		header + "services:\n  - name: b\n    agents: [work]\n    target: https://api.example.com:443\n    secrets: {user: env:FUZZ_USER, password: /run/secrets/p}\n    inject: [{basic: {user: \"{secret.user}\", password: \"{secret.password}\"}}]\n    forward_credentials: [Cookie, Set-Cookie, \"?token\"]\n    rules:\n      - {name: one, methods: [GET], paths: [/v1/], log_path: prefix}\n      - {name: two, methods: [POST], paths: [/v1/x], rewrite_responses: false}\n",
 		"version: 1\nlisten: {proxy: \":8080\", health: \"\", max_connections: 10, max_connections_per_source: 2, shutdown_seconds: 0, response_idle_seconds: 60, tunnel_idle_seconds: 30}\nlog: {level: debug, format: text}\nagents:\n  a: {token_sha256: \"" + hashPersonal + "\", max_concurrent_requests: 1, max_requests_per_minute: 1}\nservices:\n  - {name: plain, agents: [a], target: \"http://10.0.0.7:8080\", private_cidrs: [10.0.0.7/32], inject: [], methods: [GET, HEAD], paths: [/status]}\n",
+		header + "services:\n  - name: w\n    agents: [personal]\n    target: \"wss://stream.example.com:443\"\n    websocket: true\n    inject: []\n    rules:\n      - {name: socket, methods: [GET], paths: [/socket]}\n      - {name: rest, target: \"https://stream.example.com:443\", websocket: false, methods: [GET], paths: [/v1/]}\n",
 		"agents: &anchor\n  a: *anchor\n",
 		"version: 1\nagents:\n  a: {token_sha256: !!binary aGVsbG8=}\n",
 	} {
@@ -124,6 +125,11 @@ func checkFuzzedRule(test *testing.T, configuration *Config, rule *Rule) {
 			plain = true
 		default:
 			test.Fatalf("rule %s: scheme %q", rule.ID, ruleTarget.Scheme)
+		}
+		// A target that is only good for WebSockets sits on a rule that
+		// allows them.
+		if (ruleTarget.Scheme == "wss" || ruleTarget.Scheme == "ws") && !rule.WebSocket {
+			test.Fatalf("rule %s has the target %s and does not allow WebSockets", rule.ID, ruleTarget)
 		}
 		// A secret never goes out without TLS, and to every subdomain only
 		// when the rule says so.

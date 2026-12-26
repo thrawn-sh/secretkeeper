@@ -80,6 +80,7 @@ type rawCommon struct {
 	BroadSecret        *bool        `yaml:"broad_secret"`
 	AllowEncodedSlash  *bool        `yaml:"allow_encoded_slash"`
 	ForwardCredentials *[]string    `yaml:"forward_credentials"`
+	WebSocket          *bool        `yaml:"websocket"`
 }
 
 type rawService struct {

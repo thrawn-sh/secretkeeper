@@ -376,7 +376,7 @@ func TestWebSocketUpgrade(test *testing.T) {
 		line, _ := bufferedConnection.ReadString('\n')
 		_, _ = io.WriteString(connection, "echo:"+line)
 	}), false)
-	yaml := strings.Replace(basicService(upstreamPort(upstream), ""), "      - header: X-Api-Key\n        value: \"{secret}\"\n",
+	yaml := strings.Replace(basicService(upstreamPort(upstream), "    websocket: true"), "      - header: X-Api-Key\n        value: \"{secret}\"\n",
 		"      - ws_subprotocol: \"bearer.{secret}, v1\"\n", 1)
 	testHarness := newHarness(test, yaml, harnessOptions{roots: roots})
 
