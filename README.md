@@ -35,7 +35,7 @@ agents:
     token_sha256: "3f…"
     sources: [10.89.1.10]             # the agent container's address; without it the token works from anywhere
     max_concurrent_requests: 32       # optional, default 64
-    max_requests_per_minute: 600      # optional, default 6000
+    max_requests_per_minute: 600      # optional, default 300
 services:
   - name: anthropic
     agents: [dev]
@@ -62,7 +62,7 @@ Method and path override headers (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-
 
 Each agent may have at most `max_concurrent_requests` requests open at the same time (default 64, set per agent); open streams, WebSockets and `CONNECT` tunnels count until they close. Beyond that the proxy answers `429` with `Retry-After`.
 
-Each agent may send `max_requests_per_minute` requests (default 6000, set per agent): that many at once, and the allowance refills evenly at that rate. Every request with a valid token counts, a denied one too, and a tunnel once. Beyond it the answer is `429` as well, and `Retry-After` says after how many seconds the next request fits. The default is far above what a coding agent sends; set it to what yours needs. The rate bounds what a loop of allowed requests costs on a paid API and how fast it fills the audit log (see "Keep the audit trail").
+Each agent may send `max_requests_per_minute` requests (default 300, set per agent): that many at once, and the allowance refills evenly at that rate, five per second with the default. Every request with a valid token counts, a denied one too, and a tunnel once. Beyond it the answer is `429` as well, and `Retry-After` says after how many seconds the next request fits. The default is several times what the loop of a coding agent sends. Raise it for an agent that needs more: a package installation from a private registry through proxy URLs sends thousands of requests in a minute (through `CONNECT` it counts once per tunnel). The rate bounds what a loop of allowed requests costs on a paid API and how fast it fills the audit log (see "Keep the audit trail").
 
 The proxy port holds at most `listen.max_connections` connections at the same time (default 1024). Inbound is HTTP/1.1, so every open request, stream, WebSocket, tunnel and idle keep-alive connection is one; further connections wait until one closes. One source address may hold `listen.max_connections_per_source` of them (default: a quarter). A connection beyond that is reset at once and logged as `security.connection_limit`, so a single container cannot take every slot without ever sending a token. Raise both for many agents, and the second one where agents share an address. Every forwarded request needs two file descriptors; `serve` warns when the limit of the process (`ulimit -n`) is too low for the setting.
 
@@ -302,8 +302,8 @@ At level `debug` a class adds lines that explain what the proxy did. They name r
 **Fail-closed:** if a `security` line cannot be written, the request gets a 503; while the log is not writable, nothing is forwarded.
 
 **Keep the audit trail.** The lines on stdout are the only record, and secretkeeper cannot see what happens to them afterwards. Whatever collects them can lose them:
-- **journald drops lines.** A service that logs more than 10,000 messages in 30 s loses the rest of that interval (`RateLimitBurst` and `RateLimitIntervalSec` in `journald.conf`, `LogRateLimitBurst` for one unit); journald only notes `Suppressed <n> messages from <unit>`. A request writes one line, or two when it is denied, fails upstream or opens a tunnel or WebSocket (one line when it opens, one when it closes); a secret masked in the response adds one. In 30 s an agent can so cause about three times its `max_requests_per_minute` in lines: the allowance at once plus what refills, two lines each. Keep the sum over all agents below the limit of journald: lower the rates or raise the limit. With Docker, the containers of one daemon share a limit.
-- **Full logs delete the oldest lines.** That holds for journald (`SystemMaxUse`) and for size-capped log files. An access line has about 350 bytes: 100 MB hold some 280,000 requests, which one agent at the default rate sends in about 45 minutes.
+- **journald drops lines.** A service that logs more than 10,000 messages in 30 s loses the rest of that interval (`RateLimitBurst` and `RateLimitIntervalSec` in `journald.conf`, `LogRateLimitBurst` for one unit); journald only notes `Suppressed <n> messages from <unit>`. A request writes one line, or two when it is denied, fails upstream or opens a tunnel or WebSocket (one line when it opens, one when it closes); a secret masked in the response adds one. In 30 s an agent can so cause about three times its `max_requests_per_minute` in lines: the allowance at once plus what refills, two lines each. With the default of 300 that is 900 lines, so eleven agents stay below the limit of journald. Keep the sum over all agents below it: lower the rates or raise the limit. With Docker, the containers of one daemon share a limit.
+- **Full logs delete the oldest lines.** That holds for journald (`SystemMaxUse`) and for size-capped log files. An access line has about 350 bytes: 100 MB hold some 280,000 requests, which one agent at the default rate sends in about 16 hours and ten agents in under two.
 
 So send the lines to a log server while they are written, one that the agents cannot reach, and alert there. Every `security` line is a denial or something that should not happen; the ones to look at first are `security.secret_redacted` (an upstream returned a secret), `security.source_mismatch` (a token is used from somewhere else), `security.ssrf_blocked`, `security.egress_denied` with `sni_mismatch`, `ech` or `not_tls`, `security.git_ref_denied`, `security.limit_exceeded`, `security.connection_limit` and `security.log_redacted`. Alert as well on the note of journald about suppressed messages, and on `/readyz` failing: then the log cannot be written and nothing is forwarded.
 
@@ -364,7 +364,7 @@ There are no releases yet. Changes of December 2026 that need action on an exist
 - A rule with a secret forwards no other credential of the client and no `Set-Cookie` of the upstream; `forward_credentials` lists exceptions.
 - `git push -o …` needs `push_options` on the rule.
 - A secret shorter than 20 bytes needs `allow_short_secret: true` on its service.
-- One source address may hold a quarter of `listen.max_connections` (`listen.max_connections_per_source`), and an agent may send 6000 requests per minute (`max_requests_per_minute`).
+- One source address may hold a quarter of `listen.max_connections` (`listen.max_connections_per_source`), and an agent may send 300 requests per minute unless it sets `max_requests_per_minute`.
 - A response whose upstream is silent for 15 minutes is cut; a WebSocket without traffic is closed after 5 minutes.
 - `check` warns about agents without `sources` and about narrower rules that restrict nothing. Run it before the restart.
 

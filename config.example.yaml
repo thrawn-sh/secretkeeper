@@ -36,7 +36,7 @@ agents:
     token_sha256: "<sha256 of the agent token>"
     sources: [10.89.1.10]         # fixed IP of the agent container
     max_concurrent_requests: 64   # open requests, streams and tunnels (default 64)
-    max_requests_per_minute: 600  # this many at once, refilled evenly (default 6000)
+    max_requests_per_minute: 600  # this many at once, refilled evenly (default 300)
   work:
     token_sha256: "<sha256 of the agent token>"
     sources: [10.89.2.10]         # another network

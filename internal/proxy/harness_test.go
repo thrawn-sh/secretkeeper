@@ -148,7 +148,9 @@ func newHarness(test *testing.T, yaml string, options harnessOptions) *harness {
 		if name == "b" {
 			sources = ", sources: [192.0.2.1]"
 		}
-		fmt.Fprintf(&agents, "  %s: {token_sha256: %q%s}\n", name, hash, sources)
+		// A rate no test reaches by accident; the tests of the rate limit
+		// set their own.
+		fmt.Fprintf(&agents, "  %s: {token_sha256: %q, max_requests_per_minute: 1000000%s}\n", name, hash, sources)
 	}
 	configurationOptions := config.Options{LoadSecret: func(name, _ string) (*secret.Value, error) {
 		value := canary + "-" + name

@@ -87,12 +87,13 @@ const DefaultMaxConcurrentRequests = 64
 // maximumConcurrentRequests is the highest limit accepted.
 const maximumConcurrentRequests = 10000
 
-// DefaultMaxRequestsPerMinute applies when an agent sets no rate. It is far
-// above what a coding agent sends (a package installation through proxy
-// URLs comes closest) and far below what a loop can send: a flood of
-// allowed requests can then not push earlier lines out of a rotated audit
-// log within minutes.
-const DefaultMaxRequestsPerMinute = 6000
+// DefaultMaxRequestsPerMinute applies when an agent sets no rate. It is
+// several times what the loop of a coding agent sends and far below what a
+// runaway loop can send, and it keeps the audit log whole: journald drops
+// what one service logs beyond 10000 lines in 30 seconds, and eleven
+// agents at this rate stay below that. What needs more (a package
+// installation through proxy URLs) sets its own rate.
+const DefaultMaxRequestsPerMinute = 300
 
 // maximumRequestsPerMinute is the highest rate accepted.
 const maximumRequestsPerMinute = 1000000
