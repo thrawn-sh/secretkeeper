@@ -12,6 +12,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+# the job token only reads; the image push uses its own Docker Hub token
+permissions:
+  contents: read
+
 jobs:
   Go:
     # skip what renovate repeats: its PRs and its fast-forward of main
