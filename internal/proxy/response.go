@@ -68,6 +68,8 @@ func (server *Server) modifyResponse(response *http.Response, state *configurati
 		return nil
 	}
 	server.redactHeaders(response.Header, runtime.redaction, details)
+	// The names announced here become the Trailer header.
+	server.redactHeaders(response.Trailer, runtime.redaction, details)
 	if response.StatusCode == http.StatusSwitchingProtocols {
 		return nil // the body is the upgraded connection; frames are not masked
 	}

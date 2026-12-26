@@ -29,10 +29,11 @@ func TestTrailersAndInformationalResponses(test *testing.T) {
 	router := http.NewServeMux()
 	router.HandleFunc("/v1/trailer", func(responseWriter http.ResponseWriter, _ *http.Request) {
 		responseWriter.Header().Set("Content-Type", "application/octet-stream")
-		responseWriter.Header().Set("Trailer", "X-Checksum")
+		responseWriter.Header().Set("Trailer", "X-Checksum, "+secretValue)
 		_, _ = io.WriteString(responseWriter, "binary")
 		responseWriter.(http.Flusher).Flush()
 		responseWriter.Header().Set("X-Checksum", "key="+secretValue)
+		responseWriter.Header().Set(secretValue, "named after the secret")
 		responseWriter.Header().Set(http.TrailerPrefix+"X-Late", secretValue)
 	})
 	router.HandleFunc("/v1/early-hints", func(responseWriter http.ResponseWriter, _ *http.Request) {
@@ -56,12 +57,19 @@ func TestTrailersAndInformationalResponses(test *testing.T) {
 	if roundTripError != nil {
 		test.Fatal(roundTripError)
 	}
+	// Announced names arrive with the header, before the body.
+	if _, announced := response.Trailer["X-Checksum"]; !announced || len(response.Trailer) != 1 {
+		test.Errorf("announced trailers: %v", response.Trailer)
+	}
 	body, _ := io.ReadAll(response.Body)
 	_ = response.Body.Close()
 	var trailerText strings.Builder
 	_ = response.Trailer.Write(&trailerText)
 	if found := leaks(string(body)+trailerText.String(), knownSecretValues()); len(found) > 0 {
 		test.Fatalf("CANARY LEAK in trailers: %v", found)
+	}
+	if strings.Contains(strings.ToLower(trailerText.String()), strings.ToLower(secretValue)) {
+		test.Errorf("trailer named after the secret: %v", response.Trailer)
 	}
 	if response.Trailer.Get("X-Checksum") != "key=[REDACTED:up]" {
 		test.Errorf("trailer: %v", response.Trailer)
