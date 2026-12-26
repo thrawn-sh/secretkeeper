@@ -47,7 +47,6 @@ func TestConcurrencyLimitPerAgent(test *testing.T) {
 	if reply.StatusCode != http.StatusTooManyRequests {
 		test.Errorf("second request while one is open: status %d", reply.StatusCode)
 	}
-	// Clients that honour Retry-After back off instead of retrying at once.
 	if retryAfter := reply.Header.Get("Retry-After"); retryAfter != "1" {
 		test.Errorf("Retry-After %q, want 1", retryAfter)
 	}
@@ -114,8 +113,7 @@ func TestRateLimitPerAgent(test *testing.T) {
 	testHarness := newHarness(test, basicService(upstreamPort(upstream), ""), harnessOptions{roots: roots})
 	testHarness.agent("a").MaxRequestsPerMinute = 3
 
-	// The allowance of a minute may be used at once; denied requests count
-	// like forwarded ones.
+	// A minute's allowance may be used at once; denied requests count too.
 	for attempt, path := range []string{"/v1/x", "/outside", "/v1/x"} {
 		want := http.StatusOK
 		if path == "/outside" {

@@ -34,8 +34,7 @@ lines:
 	return found
 }
 
-// Every request line says where the request came from: the token names
-// the agent, the address is the evidence when a token is used elsewhere.
+// Every request line names the source: evidence when a token is used elsewhere.
 func TestLinesNameTheSource(test *testing.T) {
 	upstream, roots := tlsUpstream(test, &echoHandler{}, false)
 	testHarness := newHarness(test, basicService(upstreamPort(upstream), ""), harnessOptions{roots: roots})
@@ -52,9 +51,7 @@ func TestLinesNameTheSource(test *testing.T) {
 	}
 }
 
-// Repeated denials are summarized per area of the path, so an agent that
-// tries one path after another leaves lines for each area, and lines
-// without an agent are counted per source address.
+// Repeated denials are summarized per path area, without an agent per source.
 func TestDenialsGroupedByPathArea(test *testing.T) {
 	upstream, roots := tlsUpstream(test, &echoHandler{}, false)
 	testHarness := newHarness(test, basicService(upstreamPort(upstream), ""), harnessOptions{roots: roots})
@@ -105,8 +102,7 @@ func TestDenialsGroupedByPathArea(test *testing.T) {
 	}
 }
 
-// webSocketUpstream answers every request with a WebSocket handshake and
-// echoes one line.
+// webSocketUpstream answers with a WebSocket handshake and echoes one line.
 func webSocketUpstream() http.Handler {
 	return http.HandlerFunc(func(responseWriter http.ResponseWriter, _ *http.Request) {
 		connection, bufferedConnection, hijackError := http.NewResponseController(responseWriter).Hijack()
@@ -120,8 +116,7 @@ func webSocketUpstream() http.Handler {
 	})
 }
 
-// upgrade asks the proxy for a WebSocket on path and returns the
-// connection with the answer's status.
+// upgrade asks for a WebSocket on path and returns the connection and status.
 func upgrade(test *testing.T, testHarness *harness, path string) (net.Conn, *bufio.Reader, int) {
 	test.Helper()
 	connection, dialError := (&net.Dialer{}).DialContext(test.Context(), "tcp", strings.TrimPrefix(testHarness.proxy.URL, "http://"))
@@ -143,8 +138,7 @@ func upgrade(test *testing.T, testHarness *harness, path string) (net.Conn, *buf
 	return connection, reader, response.StatusCode
 }
 
-// A tunnel or WebSocket can stay open for hours, and its access line is
-// written when it closes. A line when it opens records it in between.
+// A tunnel or WebSocket is logged when it opens, not only when it closes.
 func TestOpenLines(test *testing.T) {
 	requestID := regexp.MustCompile(`"request_id":"([0-9a-f]+)"`)
 

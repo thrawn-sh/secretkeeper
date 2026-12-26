@@ -14,8 +14,7 @@ import (
 	"testing"
 )
 
-// TestGitSmartHTTP runs a real git client through the proxy against
-// git-http-backend: clone, push to an allowed ref, push to a denied ref.
+// TestGitSmartHTTP runs a real git client against git-http-backend.
 func TestGitSmartHTTP(test *testing.T) {
 	gitBinary, lookupError := exec.LookPath("git")
 	if lookupError != nil {
@@ -161,8 +160,7 @@ func TestGitSmartHTTP(test *testing.T) {
 	}
 }
 
-// A push is only forwarded when the proxy can read what it asks for: every
-// Content-Encoding must be identity, and push options need the rule's leave.
+// A push needs identity encoding, and its options the rule's leave.
 func TestPushEncodingAndOptions(test *testing.T) {
 	recorder := &recordingHandler{}
 	upstream, roots := tlsUpstream(test, recorder, false)

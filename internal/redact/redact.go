@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package redact masks secret values in byte streams, headers and log
-// lines. Each secret is searched in several encodings (raw, base64,
-// base64url, hex, URL and JSON escaping); the longest match wins, and
-// matches across read boundaries are found. All patterns are searched in
-// one pass (see index).
+// Package redact masks secrets in streams, headers and log lines, in several
+// encodings (raw, base64, base64url, hex, URL and JSON escaping).
 package redact
 
 import (
@@ -30,33 +27,27 @@ type pattern struct {
 // Set is an immutable set of patterns.
 type Set struct {
 	patterns []pattern
-	// index finds the patterns in a text; the number of a pattern there is
-	// its position in patterns.
+	// Pattern numbers are positions in patterns.
 	index         *index
 	maximumLength int
-	// window is how much of an unfinished line a Reader holds back: at
-	// least one byte less than the longest pattern.
+	// Held back of an unfinished line: at least the longest pattern minus one byte.
 	window int
-	// lineBreaks is set when a pattern contains "\n".
+	// Set when a pattern contains "\n".
 	lineBreaks bool
-	// folded is the set of the patterns in lower case, built when
-	// ContainsFold first asks for it.
+	// The patterns in lower case, built on the first ContainsFold.
 	folded     *Set
 	foldedOnce sync.Once
 }
 
-// NewSet builds a set from secrets.
 func NewSet(secrets []*secret.Value) *Set {
 	return NewSetWith(secrets, nil)
 }
 
-// Extra is an additional plain value with the name used in its marker,
-// e.g. "user:password" of an injected basic auth.
+// Extra is a plain value with the name for its marker ("user:password").
 type Extra struct {
 	Name, Value string
 }
 
-// NewSetWith builds a set from secrets and extra values.
 func NewSetWith(secrets []*secret.Value, extras []Extra) *Set {
 	setBuilder := &builder{}
 	for _, secretValue := range secrets {
@@ -101,15 +92,11 @@ func (setBuilder *builder) add(name, value string) {
 	}
 }
 
-// minimumEmbeddedLength is the shortest base64 fragment used as a pattern;
-// shorter fragments would match unrelated data.
+// Shorter base64 fragments would match unrelated data.
 const minimumEmbeddedLength = 12
 
-// embeddedBase64 returns the part of the base64 encoding that depends only
-// on the value, for each of the three positions the value can have
-// relative to the 3-byte groups of a longer encoded text (for example
-// "user:" + value, or a whole header block). The few characters at both
-// ends that mix in neighboring bytes are not part of the pattern.
+// embeddedBase64 returns the base64 of the value inside a longer encoded text
+// ("user:" + value), for each of its three positions in the 3-byte groups.
 func embeddedBase64(raw []byte) []string {
 	var fragments []string
 	for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.URLEncoding} {
@@ -144,8 +131,7 @@ func lowerPercentEscapes(escaped string) string {
 	return builder.String()
 }
 
-// jsonWithoutHTMLEscaping is the JSON string form without the \u003c-style
-// escapes of < > & that only Go adds by default.
+// Without the <-style escapes of < > & that only Go adds.
 func jsonWithoutHTMLEscaping(value string) string {
 	var buffer bytes.Buffer
 	encoder := json.NewEncoder(&buffer)
@@ -155,9 +141,7 @@ func jsonWithoutHTMLEscaping(value string) string {
 	return quoted[1 : len(quoted)-1]
 }
 
-// build returns the set of the patterns added. Bytes that stand for two
-// names (two secrets with one value, or encodings that coincide) are one
-// pattern under the name that sorts first.
+// build: bytes that stand for two names are one pattern under the first name.
 func (setBuilder *builder) build() *Set {
 	patterns := slices.DeleteFunc(setBuilder.patterns, func(candidate pattern) bool { return len(candidate.bytes) == 0 })
 	slices.SortFunc(patterns, func(first, second pattern) int {
@@ -180,7 +164,6 @@ func (setBuilder *builder) build() *Set {
 	return set
 }
 
-// Empty reports whether the set has no patterns.
 func (set *Set) Empty() bool { return set == nil || len(set.patterns) == 0 }
 
 // Counts maps secret names to the number of matches.
@@ -192,7 +175,6 @@ func (counts Counts) add(other Counts) {
 	}
 }
 
-// Total returns the number of matches.
 func (counts Counts) Total() int {
 	total := 0
 	for _, count := range counts {
@@ -211,9 +193,8 @@ func (counts Counts) Names() []string {
 	return names
 }
 
-// Replace replaces all matches in data: from the start, the first place
-// where a pattern begins, there the longest pattern, then on behind it.
-// Without a match it returns data itself.
+// Replace masks the leftmost match, there the longest pattern, and goes on
+// behind it. Without a match it returns data itself.
 func (set *Set) Replace(data []byte) ([]byte, Counts) {
 	if set.Empty() {
 		return data, nil
@@ -242,7 +223,6 @@ func (set *Set) Replace(data []byte) ([]byte, Counts) {
 	return append(output, data[copied:]...), counts
 }
 
-// ReplaceString is Replace for strings.
 func (set *Set) ReplaceString(value string) (string, Counts) {
 	output, counts := set.Replace([]byte(value))
 	if counts == nil {
@@ -251,24 +231,13 @@ func (set *Set) ReplaceString(value string) (string, Counts) {
 	return string(output), counts
 }
 
-// holdBackStep is what the hold-back window is rounded up to, so that its
-// size says little about the length of the longest secret.
+// The window is rounded up, so its size says little about the longest secret.
 const holdBackStep = 64
 
-// holdBack returns how many trailing bytes of data wait for the next read,
-// because a match could still begin in them.
-//
-// The number depends only on line breaks and lengths, never on whether the
-// bytes look like the start of a secret. A hold-back that follows the
-// content shows in the sizes of the chunks the agent receives, and an agent
-// that can get text of its choice returned could confirm a guess byte by
-// byte.
-//
-// No pattern contains a line break (the loader refuses CR and LF in
-// secrets, and no encoding adds one), so everything up to the last "\n" is
-// final. Of an unfinished last line a fixed window is kept. A set with a
-// line break in a pattern (not loadable, but possible through secret.New)
-// keeps the window whatever the line breaks.
+// holdBack returns how many trailing bytes wait for the next read. It depends
+// only on line breaks and lengths: following the content would let an agent
+// confirm a guess byte by byte from the chunk sizes. No loadable pattern
+// contains a line break, so everything up to the last "\n" is final.
 func (set *Set) holdBack(data []byte) int {
 	// Only the end can be held back: a line break before it changes nothing.
 	end := data[len(data)-min(len(data), set.window):]
@@ -278,19 +247,14 @@ func (set *Set) holdBack(data []byte) int {
 	return len(end) - (bytes.LastIndexByte(end, '\n') + 1)
 }
 
-// Reader masks matches in a stream. Complete lines pass at once, so
-// line-based streams (SSE, NDJSON) are not delayed; the end of an
-// unfinished line waits for the next read (see holdBack).
+// Reader masks a stream. Complete lines pass at once (SSE, NDJSON); see holdBack.
 type Reader struct {
 	source io.ReadCloser
 	set    *Set
-	// buffer starts with the held-back bytes; the source is read into the
-	// rest. It is nil after Close.
+	// Held-back bytes first, the source is read behind them; nil after Close.
 	buffer []byte
 	pooled *[]byte // buffer's entry in readBuffers, nil when it has its own
-	// pending is what Read hands out next, carry what waits for the next
-	// read of the source. Both point into buffer, or into the result of a
-	// Replace that found a match.
+	// pending goes out next, carry waits for the next read of the source.
 	pending   []byte
 	carry     []byte
 	endOfFile bool
@@ -298,19 +262,16 @@ type Reader struct {
 	done      func(Counts)
 }
 
-// readSize is the size of a pooled read buffer.
 const readSize = 32 << 10
 
 // readBuffers are shared by readers; a reader holds one until Close.
 var readBuffers = sync.Pool{New: func() any { buffer := make([]byte, readSize); return &buffer }}
 
-// NewReader wraps source; done is called once with the match counts at
-// EOF or Close.
+// NewReader wraps source; done gets the match counts once, at EOF or Close.
 func NewReader(source io.ReadCloser, set *Set, done func(Counts)) *Reader {
 	reader := &Reader{source: source, set: set, counts: Counts{}, done: done}
 	if set.window > readSize/2 {
-		// A very long secret: its window would leave too little room in a
-		// pooled buffer.
+		// A very long secret: its window would leave too little room in a pooled buffer.
 		reader.buffer = make([]byte, set.window+readSize)
 		return reader
 	}
@@ -326,7 +287,6 @@ func (reader *Reader) finish() {
 	}
 }
 
-// Read implements io.Reader.
 func (reader *Reader) Read(destination []byte) (int, error) {
 	for len(reader.pending) == 0 {
 		if reader.endOfFile {
@@ -340,8 +300,7 @@ func (reader *Reader) Read(destination []byte) (int, error) {
 		if reader.buffer == nil {
 			return 0, io.ErrClosedPipe
 		}
-		// pending is drained, so nothing in the buffer is needed but the
-		// carry: it moves to the front and the source is read behind it.
+		// pending is drained: only the carry is still needed, it moves to the front.
 		held := copy(reader.buffer, reader.carry)
 		reader.carry = reader.buffer[:held]
 		readCount, readError := reader.source.Read(reader.buffer[held:])
@@ -373,10 +332,7 @@ func (reader *Reader) Close() error {
 	return reader.source.Close()
 }
 
-// ContainsFold reports whether value contains a pattern when the case of
-// the letters A to Z is ignored, and returns the name of the first one
-// found. It is for header names: they are case-insensitive, and clients
-// and servers rewrite their case.
+// ContainsFold ignores the case of A to Z; for header names, whose case changes.
 func (set *Set) ContainsFold(value string) Counts {
 	if set.Empty() {
 		return nil

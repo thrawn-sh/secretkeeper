@@ -13,8 +13,7 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
-// The raw file structure. Pointers distinguish "absent" (inherit) from an
-// explicit value, including an explicit empty list.
+// The raw file structure. A nil pointer means "absent" (inherit).
 
 type rawConfig struct {
 	Version  int                 `yaml:"version"`
@@ -57,7 +56,6 @@ type rawEgress struct {
 	Agents  map[string]rawAgentEgress `yaml:"agents"`
 }
 
-// rawAgentEgress holds the egress lists of one agent.
 type rawAgentEgress struct {
 	Allow []string `yaml:"allow"`
 	Deny  []string `yaml:"deny"`
@@ -111,15 +109,13 @@ type rawGit struct {
 	PushOptions    *[]string `yaml:"push_options"`
 }
 
-// yaml11Booleans are plain scalars that YAML 1.1 reads as booleans. They
-// must be quoted, so that nobody wonders what they mean.
+// Plain scalars that YAML 1.1 reads as booleans must be quoted.
 var yaml11Booleans = map[string]bool{
 	"y": true, "n": true, "yes": true, "no": true, "on": true, "off": true,
 }
 
-// decodeStrict parses one YAML document with the strict rules: no anchors,
-// aliases, tags, merge keys or duplicate keys, no YAML 1.1 booleans, no
-// unknown fields, exactly one document.
+// decodeStrict refuses anchors, aliases, tags, merge and duplicate keys,
+// YAML 1.1 booleans, unknown fields and a second document.
 func decodeStrict(data []byte, destination any) error {
 	var document yaml.Node
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
@@ -175,8 +171,7 @@ func checkNode(node *yaml.Node, problems *[]string) {
 				*problems = append(*problems, fmt.Sprintf("line %d: duplicate key %q", key.Line, key.Value))
 			}
 			seenKeys[key.Value] = true
-			// An empty value ("inject:") would mean "inherit" for some
-			// fields, where the author may have meant "none": refused.
+			// "inject:" without a value could mean "inherit" or "none": refused.
 			if value := node.Content[index+1]; value.Kind == yaml.ScalarNode && value.ShortTag() == "!!null" {
 				*problems = append(*problems, fmt.Sprintf("line %d: %q has no value; write [] for an empty list or remove the key", key.Line, key.Value))
 			}
@@ -187,8 +182,7 @@ func checkNode(node *yaml.Node, problems *[]string) {
 	}
 }
 
-// cleanYAMLError drops the "yaml: " prefix, the summary line of grouped
-// errors and internal type names.
+// cleanYAMLError drops the "yaml: " prefix, summary lines and Go type names.
 func cleanYAMLError(yamlError error) error {
 	message := strings.ReplaceAll(yamlError.Error(), "yaml: ", "")
 	for _, summary := range []string{"unmarshal errors:\n  ", "construct errors:\n  ", "construct errors: "} {

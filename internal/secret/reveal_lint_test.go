@@ -10,9 +10,7 @@ import (
 	"testing"
 )
 
-// revealAllowed lists the only files (relative to the repository root)
-// that may call Reveal outside tests: the code that injects secrets and
-// the code that builds redaction patterns from them.
+// revealAllowed lists the only files that may call Reveal outside tests.
 var revealAllowed = map[string]bool{
 	"internal/secret/secret.go": true,
 	"internal/proxy/inject.go":  true,

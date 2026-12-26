@@ -10,10 +10,8 @@ import (
 	"time"
 )
 
-// connectionTracker knows the hijacked connections (tunnels, WebSockets)
-// and the running handlers. http.Server.Shutdown neither waits for nor
-// closes hijacked connections; Server.Shutdown does both, so every
-// request still writes its access line.
+// connectionTracker: http.Server.Shutdown neither waits for nor closes hijacked
+// connections, so Server.Shutdown does.
 type connectionTracker struct {
 	mutex    sync.Mutex
 	open     map[net.Conn]struct{}
@@ -21,8 +19,7 @@ type connectionTracker struct {
 	handlers atomic.Int64
 }
 
-// track registers connections; false when shutting down (the caller
-// closes them).
+// track registers connections; false when shutting down (the caller closes them).
 func (tracker *connectionTracker) track(connections ...net.Conn) bool {
 	tracker.mutex.Lock()
 	defer tracker.mutex.Unlock()
@@ -56,10 +53,8 @@ func (tracker *connectionTracker) closeAll() {
 	}
 }
 
-// Shutdown closes tunnels and WebSockets and waits until every handler
-// has returned (and logged), or until shutdownContext ends. Call it after
-// http.Server.Shutdown and Close, which stop new requests and cut plain
-// streams.
+// Shutdown closes tunnels and WebSockets and waits for the handlers. Call it
+// after http.Server.Shutdown and Close.
 func (server *Server) Shutdown(shutdownContext context.Context) error {
 	server.connections.closeAll()
 	ticker := time.NewTicker(10 * time.Millisecond)

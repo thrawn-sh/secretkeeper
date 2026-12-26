@@ -5,9 +5,7 @@ golangci-lint = "2.16.0"
 betterleaks = "2.0.3"
 shellcheck = "0.12.0"
 
-# Go's module cache under ~/.cache/go instead of the default ~/go (the
-# build and linter caches are in ~/.cache already). Applies to commands run
-# through mise (mise exec, mise run, or an activated shell).
+# The module cache under ~/.cache/go instead of ~/go, for commands run through mise.
 [env]
 GOPATH = "{{env.HOME}}/.cache/go"
 

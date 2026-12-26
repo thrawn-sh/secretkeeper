@@ -25,11 +25,9 @@ import (
 // benchmarkEvent is one server-sent event of a model answer.
 const benchmarkEvent = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"The quick brown fox jumps over the lazy dog and keeps going for a while longer.\"}}\n\n"
 
-// eventsPerStream is the length of the stream the benchmark upstream sends.
 const eventsPerStream = 200
 
-// benchmarkUpstream answers /v1/x with a small JSON body and /v1/stream
-// with a stream of events, each flushed on its own.
+// benchmarkUpstream serves /v1/x (small JSON) and /v1/stream (flushed events).
 func benchmarkUpstream(benchmark *testing.B) *httptest.Server {
 	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
 		if strings.HasSuffix(request.URL.Path, "/stream") {
@@ -50,9 +48,7 @@ func benchmarkUpstream(benchmark *testing.B) *httptest.Server {
 	return upstream
 }
 
-// benchmarkProxy starts a proxy for count agents, each with a service and
-// a secret of its own for the upstream, and returns it with the agents'
-// tokens. The limits per agent are out of the way.
+// benchmarkProxy gives each of count agents a service and a secret of its own.
 func benchmarkProxy(benchmark *testing.B, upstream *httptest.Server, count int) (*httptest.Server, []string) {
 	var yaml strings.Builder
 	yaml.WriteString("version: 1\nagents:\n")
@@ -86,7 +82,6 @@ func benchmarkProxy(benchmark *testing.B, upstream *httptest.Server, count int) 
 	return proxyServer, tokens
 }
 
-// fetch sends one GET and reads the answer to its end.
 func fetch(benchmark *testing.B, client *http.Client, targetURL, token string) {
 	request, _ := http.NewRequestWithContext(benchmark.Context(), http.MethodGet, targetURL, nil)
 	if token != "" {
@@ -104,10 +99,7 @@ func fetch(benchmark *testing.B, client *http.Client, targetURL, token string) {
 	}
 }
 
-// BenchmarkOverhead compares small requests to a local TLS upstream,
-// directly and through the proxy, one after the other on one connection:
-//
-//	go test -run '^$' -bench Overhead ./internal/proxy/
+// BenchmarkOverhead compares small requests on one connection, direct and proxied.
 func BenchmarkOverhead(benchmark *testing.B) {
 	upstream := benchmarkUpstream(benchmark)
 	proxyServer, tokens := benchmarkProxy(benchmark, upstream, 1)
@@ -127,16 +119,11 @@ func BenchmarkOverhead(benchmark *testing.B) {
 	})
 }
 
-// activeAgents is how many agents send requests in BenchmarkManyAgents,
-// however many are configured: the traffic and the upstream connections
-// are then the same, and only the size of the configuration differs.
+// activeAgents send requests in BenchmarkManyAgents, however many are configured.
 const activeAgents = 16
 
-// BenchmarkManyAgents is the cost of a request and of a stream of 200
-// events when 16 or 1000 agents are configured, each with its own secret:
-// every response is scanned for every secret, and the cost must not grow
-// with their number (bench/README.md has the figures). Clients run in
-// parallel and take turns through the first 16 agents.
+// BenchmarkManyAgents: the cost of a request and a stream must not grow with the
+// number of agents and secrets (bench/README.md).
 func BenchmarkManyAgents(benchmark *testing.B) {
 	upstream := benchmarkUpstream(benchmark)
 	for _, count := range []int{activeAgents, 1000} {

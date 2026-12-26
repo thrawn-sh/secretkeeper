@@ -119,8 +119,7 @@ func TestQueryKeys(test *testing.T) {
 	}
 }
 
-// The parts of a query keep their order and their spelling; only the key
-// is decoded.
+// The parts keep their order and spelling; only the key is decoded.
 func TestQueryParts(test *testing.T) {
 	var got []string
 	for key, part := range QueryParts("b=1&A%20b=2&&e&%zz=3&=4") {

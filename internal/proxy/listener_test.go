@@ -13,8 +13,7 @@ import (
 	"time"
 )
 
-// acceptAll accepts connections of listener in the background and hands
-// them out; they stay open until the test closes them.
+// acceptAll accepts in the background; connections stay open until closed.
 func acceptAll(test *testing.T, listener net.Listener) <-chan net.Conn {
 	test.Helper()
 	accepted := make(chan net.Conn, 16)

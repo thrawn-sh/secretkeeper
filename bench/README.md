@@ -1,5 +1,5 @@
 # Benchmarks
-What secretkeeper costs, how that is measured, and the limits that CI checks.
+What secretkeeper costs, and the limits that CI checks.
 
 ```sh
 $> mise run bench          # scripts/check-bench.sh: runs the benchmarks and checks the limits
@@ -8,16 +8,14 @@ $> mise run bench          # scripts/check-bench.sh: runs the benchmarks and che
 ## What is measured
 | Benchmark | Package | Question |
 |---|---|---|
-| `BenchmarkOverhead` | `internal/proxy` | a small request to a local TLS server, directly and through the proxy, one after the other on one connection |
-| `BenchmarkManyAgents` | `internal/proxy` | a small request and a stream of 200 events with 16 or 1000 agents configured, each with a secret of its own; clients run in parallel through the first 16 agents, so only the size of the configuration differs |
-| `BenchmarkScale` | `internal/redact` | masking alone with 1 to 1000 secrets loaded: per stream event of 194 bytes and per body of 16 KiB. `alike`: the secrets begin like the keys of one vendor; `unlike`: every secret begins differently |
-| `BenchmarkHeaderValue` | `internal/redact` | the checks on one response header, its name and its value |
-| `BenchmarkHostile` | `internal/redact` | 16 KiB built to keep the scan busy with 1000 secrets loaded: bytes that begin like a secret over and over, without ever matching |
-
-The secrets of the `internal/redact` benchmarks are the same in every run, so two runs measure the same.
+| `BenchmarkOverhead` | `internal/proxy` | a small request to a local TLS server, directly and through the proxy, on one connection |
+| `BenchmarkManyAgents` | `internal/proxy` | a small request and a stream of 200 events with 16 or 1000 agents configured, each with its own secret; traffic comes from the first 16 |
+| `BenchmarkScale` | `internal/redact` | masking alone with 1 to 1000 secrets: per stream event of 194 bytes and per body of 16 KiB. `alike`: the secrets begin like the keys of one vendor; `unlike`: each begins differently |
+| `BenchmarkHeaderValue` | `internal/redact` | the checks on one response header |
+| `BenchmarkHostile` | `internal/redact` | 16 KiB that begin like a secret over and over without ever matching, with 1000 secrets |
 
 ## Limits
-The limits are ratios between benchmarks of one run, so they hold on a fast and on a slow machine. The last one is a time, with a bound that is several times what a slow machine needs. Every benchmark runs three times and the best run counts.
+Ratios between benchmarks of one run, so they hold on fast and slow machines; the last one is a time with a wide bound. Every benchmark runs three times and the best run counts.
 
 | Comparison | Limit | Measured |
 |---|---|---|
@@ -34,10 +32,12 @@ The limits are ratios between benchmarks of one run, so they hold on a fast and 
 | small request: through the proxy / direct | 4.0 | 2.44 |
 | small request: through the proxy minus direct | 5 ms | 0.3 to 0.6 ms |
 
-The first five and the two with agents say that the cost of a response does not grow with the number of loaded secrets: every response is scanned for every secret, in one pass. The hostile ones bound what a text can cost that is built to keep the scan busy. The last two bound what the proxy adds to a request: as a share of a request to a local server, and as time.
+- Secrets and agents: the cost of a response does not grow with their number.
+- Hostile: what a text built to keep the scan busy can cost.
+- Small request: what the proxy adds, as a share and as time.
 
 ## Figures
-25 December 2026, Intel Core i7-3930K (6 cores, 12 threads, from 2011), Linux, Go 1.27.5. Client, proxy and upstream ran on the same machine, so absolute numbers are on the slow side; the ratios are what matters. "Before" is the search pattern by pattern that the single pass replaced (commit `be78997`), run with the same benchmarks.
+25 December 2026, Intel Core i7-3930K (6 cores, 12 threads), Linux, Go 1.27.5; client, proxy and upstream on one machine. "Before" is the search pattern by pattern that the single pass replaced (commit `be78997`).
 
 Masking alone:
 
@@ -61,7 +61,7 @@ Masking alone:
 | hostile body, a secret without its last byte | 0.62 MB/s | 473 MB/s |
 | hostile body, a full bucket at every byte | 2.8 MB/s | 5.0 MB/s |
 
-The last row is the worst text for the worst configuration: sixteen secrets that begin with the same byte four times and have nothing else in common, and a text of nothing but this byte. Every byte of it is then compared with sixteen patterns. Secrets as vendors issue them do not do this; the two rows above it are what such secrets allow. A stream of this text keeps one core busy, and an agent can hold `max_concurrent_requests` of them.
+The last row is the worst text for the worst configuration: sixteen secrets that share only a start of one repeated byte, and a text of nothing but this byte. A stream of it keeps one core busy, and an agent can hold `max_concurrent_requests` of them.
 
 Through the proxy (12 clients in parallel; the time includes client and upstream):
 
@@ -72,10 +72,10 @@ Through the proxy (12 clients in parallel; the time includes client and upstream
 | stream of 200 events, 16 agents | 0.81 ms | 0.73 ms |
 | stream of 200 events, 1000 agents | 9.6 ms | 0.74 ms |
 
-One request after the other on one connection (`BenchmarkOverhead`, one secret): 0.2 to 0.5 ms directly and 0.5 to 1.1 ms through the proxy, depending on what else the machine does; the ratio stays between 2 and 2.5. The single pass does not change this; with one secret the scan was never what a request cost.
+`BenchmarkOverhead` (one secret): 0.2 to 0.5 ms directly, 0.5 to 1.1 ms through the proxy; the ratio stays between 2 and 2.5.
 
 ## Acceptance limits
-The limits the proxy has to keep, with the results at hand. The first and the last come from the benchmarks above, and CI checks both: the first as a time (and as a ratio to the direct request), the last as a ratio. The others were measured once with the real binary, a load client and a TLS stub on the same machine (25 December 2026, before the single pass, one secret loaded) and are not automated.
+CI checks the first and the last. The others were measured once with the real binary, a load client and a TLS stub on one machine (25 December 2026, one secret loaded).
 
 | Limit | Result |
 |---|---|
@@ -85,4 +85,4 @@ The limits the proxy has to keep, with the results at hand. The first and the la
 | Less than 50 MB of memory with 20 concurrent streams | 22 MiB (45 MiB with 200, 145 MiB with 1000) |
 | The cost of a response does not grow with the number of loaded secrets (at most twice from 1 to 1000) | 1.04 to 1.13 times |
 
-An earlier limit, "500 requests in a row at most 10 % slower than direct", is dropped: against a local server that answers in half a millisecond every proxy doubles the time. The first limit takes its place.
+Dropped: "500 requests in a row at most 10 % slower than direct". Against a local server that answers in half a millisecond, every proxy doubles the time.

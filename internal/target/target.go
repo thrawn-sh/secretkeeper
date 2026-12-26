@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package target parses and normalizes the proxy URL scheme
-//
-//	/<scheme>/<host>/<port>/<path>?<query>
-//
-// Anything ambiguous is rejected rather than silently cleaned up.
+// Package target parses /<scheme>/<host>/<port>/<path>?<query> and rejects
+// anything ambiguous.
 package target
 
 import (
@@ -26,7 +23,6 @@ func (targetError *Error) Error() string { return "bad target: " + targetError.R
 
 func fail(reason string) error { return &Error{Reason: reason} }
 
-// Reasons for a rejected target.
 const (
 	ReasonForm         = "not_origin_form"
 	ReasonScheme       = "bad_scheme"
@@ -40,7 +36,6 @@ const (
 	ReasonControl      = "control_char"
 )
 
-// Target is a parsed, normalized request target.
 type Target struct {
 	Scheme   string   // https, wss, http or ws
 	Host     string   // normalized (hostmatch.Normalize)
@@ -51,12 +46,11 @@ type Target struct {
 	RawQuery string   // forwarded unchanged
 }
 
-// Secure reports whether the scheme uses TLS.
 func (requestTarget Target) Secure() bool {
 	return requestTarget.Scheme == "https" || requestTarget.Scheme == "wss"
 }
 
-// HTTPScheme maps ws/wss to the scheme used for the upstream request.
+// HTTPScheme maps ws and wss to http and https.
 func (requestTarget Target) HTTPScheme() string {
 	if requestTarget.Secure() {
 		return "https"
@@ -82,7 +76,6 @@ func (requestTarget Target) Base() string {
 	return Base(requestTarget.Scheme, requestTarget.Host, requestTarget.Port)
 }
 
-// Base returns the proxy-form prefix "/<scheme>/<host>/<port>".
 func Base(scheme, host string, port int) string {
 	return "/" + scheme + "/" + host + "/" + strconv.Itoa(port)
 }
@@ -137,18 +130,15 @@ func Parse(requestURI string) (Target, error) {
 	if decodeError := requestTarget.decodePath(); decodeError != nil {
 		return Target{}, decodeError
 	}
-	// The path is forwarded as RawPath. Go drops RawPath and escapes Path
-	// again when RawPath holds a byte that must be escaped ({, |, space,
-	// non-ASCII, ...); an encoded slash would then reach the upstream as a
-	// real one. Such paths are refused, so the checked path is the sent one.
+	// Go re-escapes Path when RawPath holds a byte that must be escaped; %2F would
+	// go out as "/". Refused, so the checked path is the sent one.
 	if (&url.URL{Path: requestTarget.Path, RawPath: requestTarget.RawPath}).EscapedPath() != requestTarget.RawPath {
 		return Target{}, fail(ReasonEscape)
 	}
 	return requestTarget, nil
 }
 
-// ParsePort parses a port: 1-65535 in decimal, without sign or leading
-// zeros. Every place that reads a port uses it, so a port has one spelling.
+// ParsePort accepts 1-65535 in decimal, without sign or leading zeros.
 func ParsePort(text string) (int, bool) {
 	if text == "" || len(text) > 5 || text[0] == '0' {
 		return 0, false
@@ -197,8 +187,7 @@ func (requestTarget *Target) decodePath() error {
 	return nil
 }
 
-// HasControlCharacter reports whether text contains an ASCII control
-// character (below 0x20, or DEL).
+// HasControlCharacter reports bytes below 0x20 and DEL.
 func HasControlCharacter(text string) bool {
 	for index := 0; index < len(text); index++ {
 		if text[index] < 0x20 || text[index] == 0x7f {
@@ -208,16 +197,12 @@ func HasControlCharacter(text string) bool {
 	return false
 }
 
-// SplitSeparators splits a decoded segment at the slashes and backslashes
-// it contains: they were encoded in the request (%2F, %5C), and an upstream
-// that decodes the path before routing sees several segments.
+// SplitSeparators splits a decoded segment at "/" and "\" (sent as %2F, %5C).
 func SplitSeparators(segment string) []string {
 	return strings.FieldsFunc(segment, func(character rune) bool { return character == '/' || character == '\\' })
 }
 
-// QueryParts returns the parts of a raw query (what stands between "&")
-// in their order, each with its decoded key. A key that cannot be decoded
-// stands as it is written.
+// QueryParts yields each "&" part with its decoded key, raw if undecodable.
 func QueryParts(rawQuery string) iter.Seq2[string, string] {
 	return func(yield func(key, part string) bool) {
 		if rawQuery == "" {
@@ -249,9 +234,7 @@ func QueryKeys(rawQuery string) []string {
 	return keys
 }
 
-// IsDotSegment reports "." and "..", also with path parameters: servers
-// based on Tomcat remove ";…" from a segment before resolving dot
-// segments, so "..;x" goes up a level there.
+// IsDotSegment reports "." and "..", also as "..;x": Tomcat drops ";x" first.
 func IsDotSegment(segment string) bool {
 	withoutParameters, _, _ := strings.Cut(segment, ";")
 	return withoutParameters == "." || withoutParameters == ".."

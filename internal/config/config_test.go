@@ -59,8 +59,7 @@ func parseErrorText(test *testing.T, document string) string {
 	return loadError.Error()
 }
 
-// exampleDocument is config.example.yaml with token hashes in place of its
-// placeholders.
+// exampleDocument is config.example.yaml with token hashes for its placeholders.
 func exampleDocument(test *testing.T) string {
 	test.Helper()
 	data, readError := os.ReadFile("../../config.example.yaml")
@@ -88,8 +87,7 @@ func TestExampleConfig(test *testing.T) {
 	}
 }
 
-// TestExampleRequests pins what the example grants: the calls the clients of
-// the README make, and a few that must stay outside.
+// TestExampleRequests pins what the example grants and what stays outside.
 func TestExampleRequests(test *testing.T) {
 	configuration, loadError := Parse([]byte(exampleDocument(test)), ".", fakeOptions())
 	if loadError != nil {
@@ -110,8 +108,7 @@ func TestExampleRequests(test *testing.T) {
 		{"personal", "POST", "/https/generativelanguage.googleapis.com/443/v1beta/models/gemini-pro:streamGenerateContent?alt=sse", "gemini"},
 		{"personal", "POST", "/https/generativelanguage.googleapis.com/443/v1beta/files", ""},
 		{"personal", "GET", "/https/generativelanguage.googleapis.com/443/v1beta/models/gemini-pro", ""},
-		// Forges: the listed reads, and none of what a rule for the whole
-		// API would hand out with the same token.
+		// Forges: the listed reads, nothing else the token could do.
 		{"personal", "GET", "/https/git.example.com/443/api/v1/repos/example-org/tool", "gitea/api-read"},
 		{"personal", "GET", "/https/git.example.com/443/api/v1/repos/example-org/tool/issues?state=open", "gitea/api-read"},
 		{"personal", "GET", "/https/git.example.com/443/api/v1/repos/example-org/tool/issues/7/comments", "gitea/api-read"},
@@ -526,8 +523,7 @@ func TestMatch(test *testing.T) {
 		{"personal", "POST", "/https/git.example.com/443/api/v1/repos", "", DenyNoRule},
 		{"personal", "POST", "/https/git.example.com/443/api/v1/repos/org/x/issues", "gitea/issues", ""},
 		{"personal", "POST", "/https/git.example.com/443/api/v1/repos/other/x/issues", "", DenyNoRule},
-		// gitea has rules for git.example.com, so the wildcard rule does not
-		// apply there (the prefix /api/v1/ does not cover /api/v1)
+		// gitea's rules decide for git.example.com; /api/v1/ does not cover /api/v1
 		{"personal", "GET", "/https/git.example.com/443/api/v1", "", DenyShadowed},
 		{"personal", "GET", "/wss/git.example.com/443/api/v1/x", "gitea/api-read", ""},
 		{"personal", "GET", "/https/git.example.com/8443/api/v1/x", "", DenyNoRule},
@@ -541,8 +537,7 @@ func TestMatch(test *testing.T) {
 		{"personal", "GET", "/https/a.example.com/443/x", "wild", ""},
 		{"personal", "GET", "/https/a.b.example.com/443/x", "wild", ""},
 		{"personal", "GET", "/https/example.com/443/x", "", DenyNoRule},
-		// exact host before wildcard: git.example.com GET / is not granted by
-		// gitea, and the wildcard rule does not fall in
+		// exact host before wildcard: gitea does not grant GET /, the wildcard stays out
 		{"personal", "GET", "/https/git.example.com/443/", "", DenyShadowed},
 		// zones
 		{"work", "GET", "/https/git.example.com/443/api/v1/repos", "work-gitea", ""},
@@ -574,8 +569,7 @@ func TestExplain(test *testing.T) {
 		agent, method, proxyPath string
 		want                     string
 	}{
-		// a method that no grant has, a path that no grant fits (the wildcard
-		// rule has the host as well)
+		// a method no grant has, a path no grant fits
 		{"personal", "POST", "/https/git.example.com/443/api/v1/repos",
 			"gitea/api-read=method gitea/issues=path gitea/git=git_only wild=method"},
 		{"personal", "DELETE", "/https/git.example.com/443/api/v1/repos",
@@ -593,8 +587,7 @@ func TestExplain(test *testing.T) {
 			"gitea/api-read=not_git gitea/issues=not_git gitea/git=git_repository wild=not_git"},
 		{"work", "GET", "/https/git.example.com/443/org/repo.git/info/refs?service=git-upload-pack",
 			"work-gitea=not_git"},
-		// allowed requests: one rule allows; the wildcard rule would, but the
-		// host has rules of its own
+		// allowed: one rule allows; the wildcard rule would, but the host has its own
 		{"personal", "GET", "/https/git.example.com/443/api/v1/repos",
 			"gitea/api-read=allows gitea/issues=method gitea/git=git_only wild=host_shadowed"},
 		{"personal", "GET", "/https/a.example.com/443/x",
@@ -645,8 +638,7 @@ func TestExplain(test *testing.T) {
 		test.Errorf("got %s, want %s", strings.Join(got, " "), want)
 	}
 
-	// Two rules that fit equally well. The loader refuses configurations
-	// that can tie, so the second rule is added behind its back.
+	// A tie: the loader refuses such rules, so the second is added behind its back.
 	twin := *paths.Rules[2]
 	twin.ID = "s/twin"
 	paths.Rules = append(paths.Rules, &twin)
@@ -663,8 +655,7 @@ func TestExplain(test *testing.T) {
 	}
 }
 
-// Explain and Match never disagree: a request is allowed exactly when one
-// rule "allows", and the reason of a denial shows in the findings.
+// Explain and Match never disagree.
 func TestExplainFollowsMatch(test *testing.T) {
 	configuration := mustParse(test, sample)
 	for _, agent := range []string{"personal", "work", "nobody"} {
@@ -1043,8 +1034,7 @@ func TestExampleEgressBlock(test *testing.T) {
 	if len(block) < 3 {
 		test.Fatalf("commented egress block not found: %v", block)
 	}
-	// Together with the example's own services: no host of the block may have a
-	// service rule (it would never apply).
+	// With the example's services: no host of the block may have a service rule.
 	document := strings.Replace(data, "#egress:\n", strings.Join(block, "\n")+"\n#replaced:\n", 1)
 	configuration, loadError := Parse([]byte(document), ".", fakeOptions())
 	if loadError != nil {
@@ -1083,8 +1073,7 @@ func TestEgressServiceHostWarning(test *testing.T) {
 	}
 }
 
-// Targets and egress patterns allow only the four schemes and canonical
-// ports 1-65535.
+// Only the four schemes and canonical ports 1-65535.
 func TestSchemeAndPortValidation(test *testing.T) {
 	service := func(targetURL string) string {
 		return header + "services:\n  - name: a\n    agents: [personal]\n    target: \"" + targetURL + "\"\n    methods: [GET]\n    paths: [/]\n"
@@ -1111,8 +1100,7 @@ func TestSchemeAndPortValidation(test *testing.T) {
 		parseErrorText(test, service(targetURL))
 	}
 	for _, targetURL := range []string{"https://a.example.com:443", "http://a.example.com:80", "wss://a.example.com:1", "ws://a.example.com:65535"} {
-		// websocket: true is what a wss or ws target needs; the others
-		// may have it.
+		// A wss or ws target needs websocket: true; the others may have it.
 		mustParse(test, strings.TrimPrefix(service(targetURL), header)+"    websocket: true\n")
 	}
 
@@ -1204,8 +1192,7 @@ func TestPathWildcards(test *testing.T) {
 	}
 }
 
-// Rules that Match would refuse as rule_conflict are a load error, also
-// when their patterns are written differently.
+// Rules that would tie are a load error, however their patterns are written.
 func TestConflictsBetweenPatterns(test *testing.T) {
 	twoRules := func(first, second string) string {
 		return header + "services:\n  - name: a\n    agents: [personal]\n    target: https://a.example.com:443\n    inject: []\n    rules:\n" +
@@ -1284,9 +1271,7 @@ func TestForwardCredentials(test *testing.T) {
 	}
 }
 
-// A WebSocket needs websocket: true on its rule. The field is inherited
-// like the others, and a target that is only good for WebSockets must not
-// sit on a rule that refuses them.
+// websocket is inherited; a ws target must not sit on a rule without it.
 func TestWebSocketField(test *testing.T) {
 	configuration := mustParse(test, `services:
   - name: plain
@@ -1492,8 +1477,7 @@ func TestListenLimits(test *testing.T) {
 	if listen := configuration.Listen; listen.MaxConnections != 2 || listen.MaxConnectionsPerSource != 2 || listen.Shutdown != 0 {
 		test.Errorf("explicit values: %+v", listen)
 	}
-	// The default of 64 open requests per agent does not fit into 2
-	// connections per source: one warning for all agents.
+	// 64 open requests per agent do not fit into 2 connections per source: one warning.
 	warnings := strings.Join(configuration.Warnings, "\n")
 	if !strings.Contains(warnings, "listen.max_connections_per_source: 2 is below max_concurrent_requests of 2 agents (highest 64)") {
 		test.Errorf("warnings: %s", warnings)
@@ -1532,11 +1516,8 @@ func TestListenLimits(test *testing.T) {
 	}
 }
 
-// Below host level a narrower rule adds to a broader one. Whatever the
-// broader rule still allows on the paths or repositories of the narrower
-// one (other methods, push on a repository meant for fetch only) passes
-// through the broader rule, and check says so, unless the narrower rule
-// grants it itself.
+// Whatever a broader rule still allows on the paths of a narrower one is warned
+// about, unless the narrower rule grants it itself.
 func TestNarrowerRuleWarnings(test *testing.T) {
 	configuration := mustParse(test, `services:
   - name: api
@@ -1590,8 +1571,7 @@ func TestNarrowerRuleWarnings(test *testing.T) {
 		"rules: api/half (/api/half/) grants GET, yet api/all (/api/) still allows DELETE there",
 		"rules: open/status (/status) grants GET, yet open/everything (/) still allows every other method there",
 		"rules: forge/protected (git repos org/protected) grants fetch, yet forge/all (org/*) still allows push there",
-		// A narrower rule that adds something leaves the rest to the
-		// broader rule just the same.
+		// A narrower rule that adds something still leaves the rest to the broader one.
 		"rules: api/upload (/api/files/) grants PUT, yet api/all (/api/) still allows DELETE, GET, POST there",
 		"rules: mirror/write (git repos org/sandbox) grants push, yet mirror/read (org/*) still allows fetch there: on one host a narrower rule adds to a broader one, " +
 			"it does not restrict it; if that is meant, grant it in the narrower rule too",
@@ -1603,8 +1583,7 @@ func TestNarrowerRuleWarnings(test *testing.T) {
 	if count := strings.Count(warnings, "it does not restrict it"); count != 7 {
 		test.Errorf("%d warnings of this kind, want 7:\n%s", count, warnings)
 	}
-	// Silent: rules that grant everything the broader one allows there,
-	// and the rule of another agent.
+	// Silent: rules that grant everything the broader one allows, and other agents.
 	for _, unwanted := range []string{"api/whole", "api/other-half", "forge/narrow-refs", "mirror/both", "other-agent"} {
 		if strings.Contains(warnings, unwanted) {
 			test.Errorf("warning about %s:\n%s", unwanted, warnings)

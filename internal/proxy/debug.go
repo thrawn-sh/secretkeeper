@@ -14,19 +14,12 @@ import (
 	"code.shadowhunt.de/open-source/secretkeeper/internal/logging"
 )
 
-// Lines at debug level explain what the proxy did: which rules it looked
-// at for a denied request, how a forwarded request got its upstream
-// connection, which cookies of an upstream it kept back. They name rules,
-// reasons, counts and times; like every other line, never a header value,
-// a body or a query value.
+// Debug lines name rules, reasons, counts and times, never values.
 
-// maximumTracedRules bounds the rules named in one security.rule_trace
-// line.
+// maximumTracedRules bounds the rules named in one security.rule_trace line.
 const maximumTracedRules = 40
 
-// ruleTrace turns the findings for a denied request into log attributes:
-// "rule: reason" for the rules of the agent, the ones for the host of the
-// request first.
+// ruleTrace lists "rule: reason", the rules for the request's host first.
 func ruleTrace(findings []config.Finding) []slog.Attr {
 	ordered := slices.Clone(findings)
 	slices.SortStableFunc(ordered, func(first, second config.Finding) int {
@@ -51,10 +44,7 @@ func otherHost(finding config.Finding) int {
 	return 0
 }
 
-// connectionTrace notes how a request got its upstream connection, for the
-// line upstream.connection. The hooks for a dial run in goroutines of the
-// transport and can fire after the request went out on another connection,
-// so the fields are guarded.
+// connectionTrace is guarded: dial hooks run in goroutines of the transport.
 type connectionTrace struct {
 	mutex                                      sync.Mutex
 	reported                                   bool // the line is written once
@@ -84,8 +74,7 @@ func (trace *connectionTrace) hooks() *httptrace.ClientTrace {
 		DNSDone: func(httptrace.DNSDoneInfo) {
 			guarded(func() { trace.resolve, trace.resolved = time.Since(trace.resolveStart), true })
 		},
-		// Several addresses can be tried, also at the same time: the first
-		// start and the first success count.
+		// Several addresses may be tried: the first start and first success count.
 		ConnectStart: func(string, string) {
 			guarded(func() {
 				if trace.connectStart.IsZero() {
@@ -111,9 +100,7 @@ func (trace *connectionTrace) hooks() *httptrace.ClientTrace {
 	}
 }
 
-// attributes returns what is known, the first time it is called: for a
-// connection from the pool how long it was idle, for a new one what the
-// name lookup, the connection and the TLS handshake took.
+// attributes returns what is known, the first time it is called.
 func (trace *connectionTrace) attributes() []slog.Attr {
 	trace.mutex.Lock()
 	defer trace.mutex.Unlock()
@@ -140,9 +127,7 @@ func (trace *connectionTrace) attributes() []slog.Attr {
 	return attributes
 }
 
-// reportConnection writes the line upstream.connection for a request that
-// was traced; protocol is the HTTP version of the response, empty when
-// there was none.
+// reportConnection logs upstream.connection; protocol is "" without a response.
 func (server *Server) reportConnection(details *requestDetails, trace *connectionTrace, protocol string) {
 	if trace == nil {
 		return
@@ -158,10 +143,7 @@ func (server *Server) reportConnection(details *requestDetails, trace *connectio
 	_ = server.logger.Log(logging.Upstream, slog.LevelDebug, "upstream.connection", "how the request reached the upstream", attributes...)
 }
 
-// reportDroppedCookies writes the line security.cookie_dropped: a rule that
-// injects a secret kept back cookies the upstream wanted to set. That is
-// what the rule is for, so it is no warning; the line is for the question
-// why a login through the proxy does not last.
+// No warning: it answers why a login through the proxy does not last.
 func (server *Server) reportDroppedCookies(details *requestDetails, count int) {
 	if count > 0 {
 		_ = server.logger.Log(logging.Security, slog.LevelDebug, "security.cookie_dropped", "cookies of the upstream not passed on, the rule injects a secret",

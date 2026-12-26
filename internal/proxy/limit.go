@@ -9,8 +9,7 @@ import (
 	"time"
 )
 
-// concurrencyLimiter counts the open requests of each agent. The agents
-// are fixed at start, so the map is only read after newConcurrencyLimiter.
+// concurrencyLimiter counts open requests per agent; the map is fixed at start.
 type concurrencyLimiter struct {
 	active map[string]*atomic.Int64
 }
@@ -23,9 +22,7 @@ func newConcurrencyLimiter(agents []string) concurrencyLimiter {
 	return limiter
 }
 
-// acquire counts one more open request for agent, unless maximum are
-// already open. A refused attempt raises the counter only for a moment,
-// so concurrent attempts never admit more than maximum.
+// acquire never admits more than maximum, also with concurrent attempts.
 func (limiter *concurrencyLimiter) acquire(agent string, maximum int) bool {
 	counter := limiter.active[agent]
 	if counter == nil {
@@ -38,23 +35,18 @@ func (limiter *concurrencyLimiter) acquire(agent string, maximum int) bool {
 	return true
 }
 
-// release ends one open request of agent.
 func (limiter *concurrencyLimiter) release(agent string) {
 	if counter := limiter.active[agent]; counter != nil {
 		counter.Add(-1)
 	}
 }
 
-// rateLimiter meters the requests of each agent. Like the concurrency
-// limiter, its map is only read after newRateLimiter.
+// rateLimiter meters requests per agent; the map is fixed at start.
 type rateLimiter struct {
 	meters map[string]*requestMeter
 }
 
-// requestMeter is a leaky bucket: every admitted request raises the level
-// by one, and the level drains at the agent's rate. A request is admitted
-// while the level stays within one minute's allowance, so an agent may send
-// that many at once and then as many as drain.
+// requestMeter is a leaky bucket that holds one minute's allowance.
 type requestMeter struct {
 	mutex   sync.Mutex
 	level   float64
@@ -69,8 +61,7 @@ func newRateLimiter(agents []string) rateLimiter {
 	return limiter
 }
 
-// admit counts one request of agent at the given time. A refused request
-// is not counted; retryAfterSeconds then says when the next one fits.
+// admit does not count a refused request; retryAfterSeconds says when one fits.
 func (limiter *rateLimiter) admit(agent string, perMinute int, now time.Time) (admitted bool, retryAfterSeconds int) {
 	meter := limiter.meters[agent]
 	if meter == nil || perMinute < 1 {

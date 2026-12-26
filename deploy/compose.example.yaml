@@ -1,17 +1,13 @@
 # Example: agents that can only reach the outside world through secretkeeper.
 #
 # Every zone (agents that must not act for each other, here "personal" and
-# "work") has a network of its own. These networks are internal: containers
-# in them have no route out. secretkeeper is the only service that is also
-# in a network with a way out, so egress is enforced by the topology, without
-# firewall rules. Run with podman compose (rootless).
+# "work") has an internal network of its own, without a route out.
+# secretkeeper is the only service that is also in a network with a way out.
+# Run with podman compose (rootless).
 #
-# Why one network per zone: containers in one network reach each other
-# directly, and the proxy port is plain HTTP. Agents that share a network can
-# talk to each other past the proxy, and one that gets NET_RAW or NET_ADMIN
-# can read the tokens of the others off the network and take their addresses,
-# which is what agents.<name>.sources checks. So: a network per zone,
-# cap_drop: [ALL] for every agent, and sources for every agent.
+# One network per zone, cap_drop: [ALL] and sources for every agent: agents
+# that share a network reach each other past the proxy, and with NET_RAW or
+# NET_ADMIN one can read the tokens of the others and take their addresses.
 #
 #   secretkeeper token          # once per agent: token for the agent,
 #                               # token_sha256 for config.yaml
@@ -23,8 +19,7 @@
 
 services:
   secretkeeper:
-    # Built by deploy/build-image.sh from committed files only (no build:
-    # here, which would use the working tree).
+    # deploy/build-image.sh builds from committed files; build: would use the working tree.
     image: localhost/secretkeeper:dev
     init: true
     read_only: true
@@ -54,47 +49,35 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
-    # The output is the audit log. journald (the default of podman) keeps
-    # it outside the container; the tag names the lines there
-    # (CONTAINER_TAG, SYSLOG_IDENTIFIER). Lines can still get lost without
-    # secretkeeper noticing: journald drops what one service logs beyond
-    # 10000 messages in 30 s, and it deletes the oldest entries when its
-    # space is used up. Keep max_requests_per_minute of the agents below
-    # that, and send the lines to a log server while they are written
-    # (README, "Keep the audit trail").
+    # The output is the audit log. journald drops what a service logs beyond
+    # 10000 messages in 30 s and deletes the oldest entries when full: send
+    # the lines to a log server (README, "Keep the audit trail").
     logging:
       driver: journald
       options:
         tag: secretkeeper
     restart: unless-stopped
-    # Longer than listen.shutdown_seconds in config.yaml (default 10), so that
-    # open requests can finish before the container is killed.
+    # Longer than listen.shutdown_seconds (default 10): open requests can finish.
     stop_grace_period: 20s
-    # Resource limits. They fit the default of 1024 connections
-    # (listen.max_connections); raise them together.
+    # Fits listen.max_connections: 1024; raise them together.
     mem_limit: 256m
     pids_limit: 128
     cpus: 1
 
-  # An agent container holds nothing but its agent token: no API key, no
-  # forge token, no login of the harness, no mounted home directory, no
-  # SSH agent and no container engine socket. Whatever is in there, the
-  # model can read and send (README, "Around the proxy").
+  # An agent container holds nothing but its agent token: whatever is in
+  # there, the model can read and send (README, "Around the proxy").
   agent-personal:
     image: localhost/agent:dev      # your agent image (pin by digest if pulled)
     init: true
-    # Not to be loosened: see "Why one network per zone" above.
-    cap_drop: [ALL]
+    cap_drop: [ALL]                 # not to be loosened, see above
     security_opt: ["no-new-privileges:true"]
     environment:
-      # Claude Code: the base URL points at the proxy; the "API key" is the
-      # agent token, never the real key.
+      # Claude Code: the "API key" is the agent token, never the real key.
       ANTHROPIC_BASE_URL: http://secretkeeper:8080/https/api.anthropic.com/443
       ANTHROPIC_API_KEY: ${PERSONAL_AGENT_TOKEN}
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
-      # Package managers and other tools without a base URL setting: CONNECT,
-      # only with an egress allow list in config.yaml (without one, every
-      # CONNECT is refused). See README, "Package managers".
+      # CONNECT for package managers, only with an egress allow list
+      # (README, "Package managers").
       # HTTPS_PROXY: http://agent:${PERSONAL_AGENT_TOKEN}@secretkeeper:8080
       # NO_PROXY: secretkeeper
     networks:
@@ -116,10 +99,8 @@ services:
         ipv4_address: 10.89.2.10  # matches agents.work.sources in config.yaml
     depends_on: [secretkeeper]
 
-# Only secretkeeper may be in an agent network and in one with a way out.
-# A helper service next to the agents (a search service, an MCP server)
-# that has its own way out is a second exit that secretkeeper neither
-# checks nor logs.
+# Only secretkeeper may be in an agent network and in one with a way out; a
+# helper service with a way out of its own (search, MCP server) is a second exit.
 networks:
   personal:
     internal: true
@@ -133,9 +114,8 @@ networks:
         - subnet: 10.89.2.0/24
   egress: {}
 
-# Secret files are mounted as they are: make them readable for the
-# container user only, e.g. chmod 0400 and, with rootless podman,
-#   podman unshare chown 65532:65532 secrets/*
+# Secret files: readable for the container user only (chmod 0400; rootless
+# podman: podman unshare chown 65532:65532 secrets/*).
 secrets:
   anthropic:
     file: ./secrets/anthropic

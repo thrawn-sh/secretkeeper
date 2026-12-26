@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package config loads and validates the secretkeeper configuration and
-// matches requests against its rules.
+// Package config loads the configuration and matches requests against its rules.
 package config
 
 import (
@@ -26,12 +25,11 @@ import (
 
 // Options changes how files referenced by the configuration are read.
 type Options struct {
-	// LoadSecret reads a secret file; nil means secret.Load.
+	// nil means secret.Load.
 	LoadSecret func(name, path string) (*secret.Value, error)
-	// LookupEnvironment reads environment variables for "env:" secrets;
-	// nil means os.LookupEnv.
+	// For "env:" secrets; nil means os.LookupEnv.
 	LookupEnvironment func(variable string) (string, bool)
-	// ReadFile reads other files (ca_file); nil means os.ReadFile.
+	// For ca_file; nil means os.ReadFile.
 	ReadFile func(path string) ([]byte, error)
 }
 
@@ -44,8 +42,7 @@ func (configurationError *Error) Error() string {
 	return "invalid configuration:\n  " + strings.Join(configurationError.Problems, "\n  ")
 }
 
-// Load reads and validates a configuration file. Relative paths in the
-// file are relative to its directory.
+// Load reads a configuration file; relative paths in it start at its directory.
 func Load(file string, options Options) (*Config, error) {
 	data, readError := os.ReadFile(file) // #nosec G304 -- operator-supplied config path
 	if readError != nil {
@@ -65,7 +62,6 @@ func describePathError(pathError error) string {
 	}
 }
 
-// Parse validates configuration data.
 func Parse(data []byte, baseDirectory string, options Options) (*Config, error) {
 	if options.LoadSecret == nil {
 		options.LoadSecret = secret.Load
@@ -120,8 +116,7 @@ func (loader *loader) resolvePath(filePath string) string {
 	return filepath.Join(loader.baseDirectory, filePath)
 }
 
-// checkMetricsToken refuses a metrics token that is also an agent token:
-// that agent could read the metrics.
+// An agent whose token is the metrics token could read the metrics.
 func (loader *loader) checkMetricsToken() {
 	if !loader.configuration.Listen.HasMetricsTokenHash {
 		return
@@ -224,8 +219,6 @@ func (loader *loader) load(raw *rawConfig) {
 	}
 }
 
-// loadListenLimits reads the connection limits, the shutdown time and the
-// idle times of the proxy port.
 func (loader *loader) loadListenLimits(raw *rawListen) {
 	listen := &loader.configuration.Listen
 	listen.MaxConnections = DefaultMaxConnections
@@ -254,8 +247,7 @@ func (loader *loader) loadListenLimits(raw *rawListen) {
 	listen.TunnelIdle = loader.idleTime("listen.tunnel_idle_seconds", raw.TunnelIdleSeconds, DefaultTunnelIdleSeconds)
 }
 
-// idleTime reads one of the idle times of the listen block. None can be
-// switched off: what is silent for good would hold its slot for good.
+// No idle time can be switched off: a silent peer would hold its slot for good.
 func (loader *loader) idleTime(where string, seconds *int, defaultSeconds int) time.Duration {
 	if seconds == nil {
 		return time.Duration(defaultSeconds) * time.Second
@@ -267,9 +259,7 @@ func (loader *loader) idleTime(where string, seconds *int, defaultSeconds int) t
 	return time.Duration(*seconds) * time.Second
 }
 
-// checkSourceShare warns when agents may have more requests open than one
-// source address may have connections: inbound is HTTP/1.1, so each open
-// request needs a connection of its own.
+// Inbound is HTTP/1.1: every open request needs a connection of its own.
 func (loader *loader) checkSourceShare() {
 	limit := loader.configuration.Listen.MaxConnectionsPerSource
 	affected, highest := 0, 0
@@ -381,7 +371,6 @@ func (loader *loader) loadEgress(rawEgress *rawEgress) {
 	if !loader.configuration.Egress.DefaultAllow && len(rawEgress.Deny) > 0 {
 		loader.addWarning("egress.deny", "has no effect with default: deny")
 	}
-	// Lists of single agents: what one agent needs is not open to the others.
 	agentNames := make([]string, 0, len(rawEgress.Agents))
 	for agentName := range rawEgress.Agents {
 		agentNames = append(agentNames, agentName)
@@ -642,12 +631,10 @@ func (loader *loader) loadSecret(where, name, secretPath string, into map[string
 	loader.secrets[name] = value
 }
 
-// environmentPrefix marks a secret read from an environment variable
-// instead of a file ("env:NAME"); a file of that name is written "./env:…".
+// "env:NAME" reads a variable; a file of that name is written "./env:NAME".
 const environmentPrefix = "env:"
 
-// isEnvironmentVariableName accepts POSIX names: letters, digits and
-// underscores, not starting with a digit.
+// POSIX names: letters, digits and underscores, no leading digit.
 func isEnvironmentVariableName(text string) bool {
 	if text == "" || (text[0] >= '0' && text[0] <= '9') {
 		return false
@@ -790,8 +777,7 @@ func (loader *loader) addRule(where, service, ruleID string, own *rawCommon, inh
 		loader.compileForwardCredentials(where, *inherited.forwardCredentials, rule)
 	}
 
-	// websocket: a target that is only good for WebSockets on a rule that
-	// refuses them would fail at the first request instead of here.
+	// websocket: a ws target without it is refused here, not at the first request.
 	if inherited.webSocket != nil {
 		rule.WebSocket = *inherited.webSocket
 	}
@@ -918,9 +904,7 @@ func (loader *loader) compileInject(where string, list []rawInject, secrets map[
 	})
 }
 
-// compileForwardCredentials reads forward_credentials: request header
-// names, "?name" for a query parameter, and Set-Cookie for the cookies of
-// the upstream.
+// Entries: a request header name, "?name" for a query parameter, Set-Cookie.
 func (loader *loader) compileForwardCredentials(where string, list []string, rule *Rule) {
 	for _, entry := range list {
 		if parameter, isQuery := strings.CutPrefix(entry, "?"); isQuery {
@@ -1119,8 +1103,7 @@ func parsePathPattern(text string) (PathPattern, error) {
 	return pattern, nil
 }
 
-// parseRepoPattern parses a repository pattern ("org/*"): an exact pattern
-// over the repository segments, written without percent encoding.
+// parseRepoPattern parses "org/*": exact segments, no percent encoding.
 func parseRepoPattern(text string) (PathPattern, error) {
 	text = strings.Trim(text, "/")
 	if text == "" {
@@ -1157,9 +1140,7 @@ func checkReferencePattern(pattern string) error {
 	return nil
 }
 
-// checkConflicts rejects pairs of rules that would tie at run time: the
-// same agents, scheme class, host pattern and port, and an identical path
-// pattern with overlapping methods (or an identical git repo pattern).
+// checkConflicts rejects rules that would tie at run time (see Match).
 func (loader *loader) checkConflicts() {
 	rules := loader.configuration.Rules
 	for firstIndex := 0; firstIndex < len(rules); firstIndex++ {
@@ -1178,9 +1159,7 @@ func (loader *loader) checkConflicts() {
 	}
 }
 
-// checkEgressServiceHosts warns about egress.allow entries that can never
-// apply: CONNECT to a host with a service rule is always refused, so such
-// hosts only work through the proxy URL form. One warning per entry.
+// An egress.allow entry for a service host never applies: CONNECT is refused.
 func (loader *loader) checkEgressServiceHosts() {
 	check := func(where string, list []HostPort) {
 		for _, allowed := range list {
@@ -1202,9 +1181,7 @@ func (loader *loader) checkEgressServiceHosts() {
 	}
 }
 
-// checkShadows warns where a rule with a more specific host takes a host
-// away from a wildcard rule of the same agent: there, only the specific
-// rules apply (see Match). One warning per shadowed rule and host pattern.
+// A more specific host takes that host away from a wildcard rule: warn.
 func (loader *loader) checkShadows() {
 	rules := loader.configuration.Rules
 	seen := map[string]bool{}
@@ -1232,19 +1209,11 @@ func (loader *loader) checkShadows() {
 	}
 }
 
-// checkNarrowerRules warns wherever a broader rule of the same agent and
-// host still allows something on the paths or repositories of a narrower
-// rule that the narrower rule does not grant itself. Below host level
-// rules only add: a request passes when any rule of the level allows it,
-// and the most specific pattern only decides which rule (and secret)
-// handles it. A narrower path with other methods, or a repository without
-// push, therefore leaves the rest to the broader rule, whether that is
-// meant or not. A rule that grants everything the broader one allows on
-// its paths says what holds there, and the warning stops.
+// checkNarrowerRules warns where a broader rule still allows something on the
+// paths of a narrower one: below host level, rules only add.
 func (loader *loader) checkNarrowerRules() {
 	seen := map[string]bool{}
-	// One warning per narrower pattern and broader rule, whichever agent
-	// and whichever of several rules with that pattern comes first.
+	// One warning per narrower pattern and broader rule.
 	warn := func(narrow *Rule, narrowText, own string, broad *Rule, broadText, left string) {
 		key := strings.Join([]string{narrowText, broad.ID, broadText}, "\x00")
 		if seen[key] {
@@ -1263,8 +1232,7 @@ func (loader *loader) checkNarrowerRules() {
 			}
 		}
 		for _, narrow := range rules {
-			// What the agent may do on exactly a pattern of narrow comes
-			// from every rule that shares a target with it.
+			// Rules that share a target with narrow add to what its patterns allow.
 			var sameTarget []*Rule
 			for _, rule := range rules {
 				if rule == narrow || targetsOverlap(rule, narrow) {
@@ -1296,9 +1264,7 @@ func (loader *loader) checkNarrowerRules() {
 						}
 						fetch, push := operationsOn(sameTarget, narrowRepository)
 						broadPush := len(broad.Git.PushReferences) > 0
-						// A git rule grants fetch, push or both, so the
-						// rules of a pattern without fetch grant push, and
-						// those of one without push grant fetch.
+						// A git rule without fetch grants push, and the reverse.
 						switch {
 						case broad.Git.Fetch && !fetch:
 							warn(narrow, "git repos "+narrowRepository.Text, "push", broad, broadRepository.Text, "fetch")
@@ -1312,13 +1278,11 @@ func (loader *loader) checkNarrowerRules() {
 	}
 }
 
-// inside reports whether the pattern is a narrower version of broad: broad
-// matches whatever it matches, and it ranks higher.
+// inside reports whether broad covers the pattern and ranks below it.
 func (pattern PathPattern) inside(broad PathPattern) bool {
 	return broad.covers(pattern) && pattern.specificity() != broad.specificity()
 }
 
-// methodSet collects the methods of grants.
 type methodSet struct {
 	anyMethod bool
 	methods   []string
@@ -1368,8 +1332,7 @@ func (set methodSet) String() string {
 	return strings.Join(set.methods, ", ")
 }
 
-// operationsOn reports what the git rules grant on exactly the repository
-// pattern.
+// operationsOn reports what the git rules grant on exactly the pattern.
 func operationsOn(rules []*Rule, pattern PathPattern) (fetch, push bool) {
 	for _, rule := range rules {
 		if rule.Git == nil {
@@ -1385,9 +1348,7 @@ func operationsOn(rules []*Rule, pattern PathPattern) (fetch, push bool) {
 	return fetch, push
 }
 
-// checkSources warns about agents without sources: their token works
-// from every address that reaches the proxy, so whoever reads it (another
-// container on the same network, a log, a process list) can use it.
+// Without sources a token works from every address that reaches the proxy.
 func (loader *loader) checkSources() {
 	var open []string
 	for _, agent := range loader.configuration.Agents {

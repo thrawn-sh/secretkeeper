@@ -113,8 +113,7 @@ func TestReportRefused(test *testing.T) {
 	}
 	report(netip.MustParseAddr("10.89.1.11"))
 	lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
-	// Ten lines for the first source, then silence until the summary; the
-	// second source is counted on its own.
+	// Ten lines, then silence until the summary; the second source counts on its own.
 	if len(lines) != 11 {
 		test.Fatalf("%d lines, want 11:\n%s", len(lines), logs.String())
 	}

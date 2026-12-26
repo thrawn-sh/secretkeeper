@@ -20,8 +20,7 @@ import (
 	"code.shadowhunt.de/open-source/secretkeeper/internal/target"
 )
 
-// serveConnect handles egress: a CONNECT tunnel without secrets. The
-// proxy only sees host and port; TLS stays end to end.
+// serveConnect opens a tunnel without secrets; TLS stays end to end.
 func (server *Server) serveConnect(responseWriter http.ResponseWriter, request *http.Request, state *configurationState, details *requestDetails) {
 	rawHost, portText, splitError := net.SplitHostPort(request.RequestURI)
 	port, validPort := target.ParsePort(portText)
@@ -45,8 +44,7 @@ func (server *Server) serveConnect(responseWriter http.ResponseWriter, request *
 		return
 	}
 
-	// Every CONNECT that is not denied ends with one access line, also
-	// when the dial or the hijack fails or the tunnel is cut.
+	// Every CONNECT that is not denied ends with one access line.
 	var bytesIn, bytesOut int64
 	established := false
 	defer func() {
@@ -78,8 +76,7 @@ func (server *Server) serveConnect(responseWriter http.ResponseWriter, request *
 	}
 	defer func() { _ = upstream.Close() }()
 
-	// Hijack the server's own writer, not the recorder: the tunnel needs
-	// the plain connection (half-close, splice).
+	// Not the recorder: the tunnel needs the plain connection.
 	connection, bufferedConnection, hijackError := http.NewResponseController(details.responseRecorder.ResponseWriter).Hijack()
 	if hijackError != nil {
 		writeErrorResponse(responseWriter, http.StatusInternalServerError, "hijack_failed", "tunnel not possible")
@@ -91,8 +88,7 @@ func (server *Server) serveConnect(responseWriter http.ResponseWriter, request *
 	}
 	defer server.connections.untrack(connection, upstream)
 	details.responseRecorder.status = http.StatusOK
-	// The listener may wrap the connection; copy on the plain one so the
-	// kernel can splice and CloseWrite reaches the socket.
+	// The listener wraps the connection; CloseWrite needs the plain one.
 	plain := connection
 	if wrapped, isWrapped := connection.(interface{ NetConn() net.Conn }); isWrapped {
 		plain = wrapped.NetConn()
@@ -106,9 +102,8 @@ func (server *Server) serveConnect(responseWriter http.ResponseWriter, request *
 		source = io.MultiReader(io.LimitReader(bufferedConnection.Reader, int64(buffered)), plain)
 	}
 
-	// The tunnel carries only TLS to the host the CONNECT named: the
-	// ClientHello is read before a byte goes upstream. A refused tunnel
-	// is closed; the 200 has already been sent.
+	// Only TLS to the CONNECT host: the ClientHello is checked before a byte goes
+	// upstream. The 200 has already been sent.
 	timeout := server.options.ClientHelloTimeout
 	if timeout <= 0 {
 		timeout = defaultClientHelloTimeout
@@ -124,9 +119,7 @@ func (server *Server) serveConnect(responseWriter http.ResponseWriter, request *
 		server.logDenial(details, http.StatusOK, "security.egress_denied", reason, detail, attributes...)
 		return
 	}
-	// A tunnel can stay open for hours and its access line is written when
-	// it closes. This line records it while it is open; without it, no
-	// tunnel (fail-closed).
+	// The access line comes when the tunnel closes; without this one, no tunnel.
 	if server.logger.Log(logging.Access, slog.LevelInfo, "access.tunnel_opened", "tunnel open", details.attributes()...) != nil {
 		return
 	}
@@ -149,8 +142,7 @@ func (server *Server) serveConnect(responseWriter http.ResponseWriter, request *
 		copied, copyError := copyWithIdleTimeout(upstream, source, plain, activity, idleTimeout)
 		bytesIn += copied
 		if copyError != nil {
-			// A broken side ends both: the other copy would wait for
-			// TCP keepalive otherwise.
+			// A broken side ends both; the other copy would wait for TCP keepalive.
 			_ = plain.Close()
 			_ = upstream.Close()
 			return
@@ -180,10 +172,8 @@ func (activity *tunnelActivity) idleFor() time.Duration {
 	return time.Since(time.Unix(0, activity.last.Load()))
 }
 
-// copyWithIdleTimeout copies until EOF (nil error) or until the whole
-// tunnel was idle for idleTimeout. A direction may be quiet while the
-// other one is busy (a download); its read deadline is then renewed. The
-// kernel cannot splice this way; at WAN speed the copy is not the limit.
+// copyWithIdleTimeout copies until EOF or until both directions were idle for
+// idleTimeout. The kernel cannot splice this way.
 func copyWithIdleTimeout(destination io.Writer, source io.Reader, deadlineConnection net.Conn, activity *tunnelActivity, idleTimeout time.Duration) (int64, error) {
 	buffer := copyBuffers.Get()
 	defer copyBuffers.Put(buffer)

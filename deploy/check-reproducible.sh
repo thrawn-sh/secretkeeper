@@ -1,16 +1,12 @@
 #!/bin/sh
-# Verifies that the build is reproducible, for the current working tree
-# (tracked and new, non-ignored files):
-# - the binary, built in two different directories and in the image's
-#   build stage: all three must be identical;
-# - the image (deploy/build-image.sh), built twice without cache: the
-#   image IDs must be identical.
+# Verifies that the working tree builds reproducibly: the binary (in two
+# directories and in the image's build stage) and the image (twice without
+# cache) must be identical.
 #
 #   mise exec -- deploy/check-reproducible.sh
 set -eu
 cd "$(dirname "$0")/.."
-# Resolve the real go binary once (a version-manager shim may not work in
-# the temporary directories).
+# The real go binary: a version-manager shim may not work in temporary directories.
 GO="$(go env GOROOT)/bin/go"
 export GO
 work_directory=$(mktemp -d)
@@ -21,8 +17,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Snapshot of the working tree as a git tree object, via a temporary index
-# (the real index is not touched).
+# The working tree as a git tree object, via a temporary index.
 tree=$(GIT_INDEX_FILE="$work_directory/index" sh -c 'git read-tree HEAD && git add -A && git write-tree')
 
 build_in() { # build_in DIRECTORY OUTPUT

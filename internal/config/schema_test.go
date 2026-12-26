@@ -11,8 +11,7 @@ import (
 	"testing"
 )
 
-// TestSchemaMatchesLoader keeps schema.json in step with the loader: every
-// field the loader accepts is in the schema and vice versa.
+// The loader and schema.json accept the same fields.
 func TestSchemaMatchesLoader(test *testing.T) {
 	data, readError := os.ReadFile("../../schema.json")
 	if readError != nil {

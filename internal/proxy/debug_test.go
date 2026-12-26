@@ -13,15 +13,13 @@ import (
 	"code.shadowhunt.de/open-source/secretkeeper/internal/logging"
 )
 
-// metricsText returns the metrics of the harness in the text format.
 func (testHarness *harness) metricsText() string {
 	var builder strings.Builder
 	_, _ = testHarness.server.metrics.WriteTo(&builder)
 	return builder.String()
 }
 
-// With the security class at debug level, a request that no rule allows
-// leaves a line that names every rule of the agent and the check it fails.
+// At debug level a denial names every rule of the agent and the check it fails.
 func TestDebugRuleTrace(test *testing.T) {
 	upstream, roots := tlsUpstream(test, &echoHandler{}, false)
 	services := fmt.Sprintf(`services:
@@ -110,8 +108,7 @@ func TestNoRuleTraceByDefault(test *testing.T) {
 	}
 }
 
-// The trace of a denial names at most maximumTracedRules rules and says
-// how many it left out.
+// A trace names at most maximumTracedRules rules and says how many it left out.
 func TestRuleTraceIsBounded(test *testing.T) {
 	var services strings.Builder
 	services.WriteString("services:\n")
@@ -138,9 +135,8 @@ func TestRuleTraceIsBounded(test *testing.T) {
 	}
 }
 
-// With the upstream class at debug level, every forwarded request says how
-// it got its connection; the metrics count connections and durations at any
-// level.
+// At debug level every forwarded request says how it got its connection; the
+// metrics count at any level.
 func TestDebugConnectionAndMetrics(test *testing.T) {
 	upstream, roots := tlsUpstream(test, &echoHandler{}, false)
 	testHarness := newHarness(test, basicService(upstreamPort(upstream), ""), harnessOptions{roots: roots, logLevels: map[logging.Class]slog.Level{logging.Upstream: slog.LevelDebug}})
@@ -193,8 +189,7 @@ func TestDebugConnectionAndMetrics(test *testing.T) {
 	}
 }
 
-// A request whose upstream cannot be reached says so in its line and is
-// not counted as an upstream duration.
+// An unreachable upstream says so in its line and has no upstream duration.
 func TestDebugConnectionFailed(test *testing.T) {
 	listener, listenError := (&net.ListenConfig{}).Listen(test.Context(), "tcp", "127.0.0.1:0")
 	if listenError != nil {

@@ -20,12 +20,9 @@ import (
 // claudeBinaryVariable names the Claude Code binary for TestClaudeCode.
 const claudeBinaryVariable = "SECRETKEEPER_TEST_CLAUDE"
 
-// stubAnswer is the text the stub of the Anthropic API answers with.
 const stubAnswer = "greetings from the stub upstream"
 
-// anthropicStub is a stub of the Anthropic Messages API: an event stream
-// or a JSON answer for POST /v1/messages, a count for
-// /v1/messages/count_tokens. It records what it was asked.
+// anthropicStub stubs the Anthropic Messages API and records what it was asked.
 type anthropicStub struct {
 	mutex    sync.Mutex
 	requests []stubRequest
@@ -86,18 +83,10 @@ func (stub *anthropicStub) ServeHTTP(responseWriter http.ResponseWriter, request
 	}
 }
 
-// TestClaudeCode runs Claude Code against a stub of the Anthropic API
-// through the proxy: a base URL in proxy form over plain HTTP, the agent
-// token in place of the API key, an answer that arrives as a stream.
-//
-// It needs the client, so it only runs when asked for:
+// TestClaudeCode runs Claude Code through the proxy against a stub; the client
+// gets an empty home and the agent token in place of the API key.
 //
 //	SECRETKEEPER_TEST_CLAUDE="$(command -v claude)" go test -run TestClaudeCode ./internal/proxy/
-//
-// Claude Code gets an empty home directory and no other variable than the
-// ones below, so it finds no login of its own. HTTPS_PROXY points at the
-// proxy as well, which allows no egress here: a host the client wants
-// besides its base URL shows up as a security.egress_denied line.
 func TestClaudeCode(test *testing.T) {
 	binary := os.Getenv(claudeBinaryVariable)
 	if binary == "" {
@@ -140,8 +129,7 @@ func TestClaudeCode(test *testing.T) {
 		test.Errorf("the answer of the stub is not in the output: %s", output)
 	}
 
-	// Every request reached the stub with the real key and without the
-	// agent token; the answer was asked for as a stream.
+	// The stub got the real key, no agent token, and a request for a stream.
 	messages, streamed := 0, false
 	for _, received := range stub.recorded() {
 		test.Logf("the client sent %s %s (stream: %v, %s)", received.method, received.path, received.stream, received.header.Get("User-Agent"))
@@ -164,9 +152,7 @@ func TestClaudeCode(test *testing.T) {
 	if lines := testHarness.logLines(`"event":"access.forwarded"`, `"path":"/v1/messages"`, `"status":200`, `"rule":"anthropic"`); len(lines) == 0 {
 		test.Errorf("no access line for the request:\n%s", testHarness.logs.String())
 	}
-	// What the client asked for beyond the rule, on the base URL or as a
-	// tunnel to another host, is denied and logged; it is reported here,
-	// since a new version may ask for more.
+	// Denied extras are reported: a new client version may ask for more.
 	for _, line := range testHarness.logLines(`"class":"security"`) {
 		test.Logf("security line: %s", line)
 	}
@@ -174,8 +160,7 @@ func TestClaudeCode(test *testing.T) {
 		test.Error("a secret came back from the stub")
 	}
 
-	// The same rule serves the token count the client asks for in longer
-	// sessions.
+	// The same rule serves the token count of longer sessions.
 	request, _ := http.NewRequestWithContext(test.Context(), http.MethodPost, testHarness.proxyURL(upstream, "/v1/messages/count_tokens"), strings.NewReader(`{"model":"stub","messages":[]}`))
 	request.Header.Set("X-Api-Key", testHarness.tokens["a"])
 	if reply, body := testHarness.send(request, ""); reply.StatusCode != http.StatusOK || !strings.Contains(body, `"input_tokens":12`) {

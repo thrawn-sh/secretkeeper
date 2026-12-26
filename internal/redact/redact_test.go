@@ -184,8 +184,7 @@ func (source *fixed) Read(destination []byte) (int, error) {
 	return count, nil
 }
 
-// readSizes returns the size of every read a reader delivers when its
-// source hands over the given chunks one by one.
+// readSizes returns the sizes of the reads for chunks handed over one by one.
 func readSizes(test *testing.T, set *Set, chunks ...string) []int {
 	test.Helper()
 	pipeReader, pipeWriter := io.Pipe()
@@ -213,8 +212,7 @@ func readSizes(test *testing.T, set *Set, chunks ...string) []int {
 	}
 }
 
-// How a body is cut into reads must not show whether its end looks like
-// the start of a secret: the agent sees these sizes as HTTP chunks.
+// The sizes of the reads must not show whether an end looks like a secret.
 func TestHoldBackIgnoresContent(test *testing.T) {
 	set := canarySet()
 	encoded := hex.EncodeToString([]byte(canary))
@@ -265,8 +263,7 @@ func TestHoldBack(test *testing.T) {
 	}
 }
 
-// A value with a line break cannot be loaded, but a set built from one
-// must still find it across reads.
+// Not loadable, but a set built with a line break must still match across reads.
 func TestReaderValueWithLineBreak(test *testing.T) {
 	value := "first-half-of-it\nsecond-half-of-it"
 	set := NewSet([]*secret.Value{secret.New("api", []byte(value))})

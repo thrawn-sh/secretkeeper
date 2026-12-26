@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package gitproto recognizes git smart-HTTP requests and reads the ref
-// updates at the start of a receive-pack (push) request.
+// Package gitproto classifies git smart-HTTP requests and reads push commands.
 package gitproto
 
 import (
@@ -16,10 +15,9 @@ import (
 	"code.shadowhunt.de/open-source/secretkeeper/internal/target"
 )
 
-// Operation is a git smart-HTTP operation.
 type Operation int
 
-// Operations. None means the request is not a git request.
+// None: not a git request.
 const (
 	None Operation = iota
 	InfoRefsUpload
@@ -38,25 +36,15 @@ func (operation Operation) IsFetch() bool {
 	return operation == InfoRefsUpload || operation == UploadPack
 }
 
-// IsPush reports whether the operation writes.
 func (operation Operation) IsPush() bool {
 	return operation == InfoRefsReceive || operation == ReceivePack
 }
 
-// Classify recognizes a git request from its method, decoded path segments
-// and raw query. It returns the operation and the repository segments
-// (the path before the git suffix, with a ".git" suffix removed).
-//
-// Any request that looks like git, including with an unexpected method,
-// is classified, so that only git rules can allow it.
-//
-// Servers differ in how they route paths: some drop a trailing slash, some
-// ignore case. The suffixes are therefore matched without trailing empty
-// segments and case-insensitively, so such a variant is still recognized
-// as git and cannot slip past the git rules.
+// Classify returns the operation and the repository segments (the path before
+// the git suffix, ".git" removed). Suffixes match case-insensitively, without
+// trailing empty segments and with any method: no variant slips past git rules.
 func Classify(method string, segments []string, rawQuery string) (Operation, []string) {
-	// An encoded slash or backslash inside a segment (repo.git%2Finfo%2Frefs)
-	// is a separator for upstreams that decode the path: split there too.
+	// repo.git%2Finfo%2Frefs: upstreams that decode the path split there too.
 	segments = splitEncodedSeparators(segments)
 	for len(segments) > 0 && segments[len(segments)-1] == "" {
 		segments = segments[:len(segments)-1]
@@ -123,42 +111,30 @@ type RefUpdate struct {
 	OldObjectID, NewObjectID, Reference string
 }
 
-// Push is the start of a receive-pack request body: everything a push asks
-// for before the pack data.
+// Push is what a receive-pack body asks for before the pack data.
 type Push struct {
-	// Updates are the ref update commands.
 	Updates []RefUpdate
-	// Options are the push options (git push -o). They follow the commands
-	// when the client announces the push-options capability, and forges act
-	// on them: GitLab creates and merges merge requests and sets CI
-	// variables from push options.
+	// git push -o; forges act on them (GitLab: merge requests, CI variables).
 	Options []string
-	// Consumed holds the bytes read; they must be sent on before the rest
-	// of the body.
+	// The bytes read; they go upstream before the rest of the body.
 	Consumed []byte
 }
 
 // MaxCommands limits the bytes read for the commands and options of a push.
 const MaxCommands = 1 << 20
 
-// Errors of ReadCommands.
 var (
 	ErrorMalformed   = errors.New("malformed pkt-line")
 	ErrorTooLarge    = errors.New("push command list too large")
 	ErrorUnsupported = errors.New("unsupported push (push certificate)")
 )
 
-// pushOptionsCapability is the capability a client sends when a list of
-// push options follows the commands.
+// Announces that push options follow the commands.
 const pushOptionsCapability = "push-options"
 
-// ReadCommands reads the start of a receive-pack request body: the ref
-// update commands up to the first flush packet and, when the client
-// announces push options, the options up to the second.
-//
-// It reads what git's receive-pack reads, and refuses what git would read
-// differently from the text checked here: git takes capabilities from any
-// line with a NUL and cuts every line there.
+// ReadCommands reads the commands up to the first flush packet and, when
+// announced, the push options up to the second. It refuses what git would read
+// differently: git cuts every line at a NUL.
 func ReadCommands(body io.Reader) (Push, error) {
 	var consumed bytes.Buffer
 	// No buffering: every byte read is in consumed, nothing is read ahead.
@@ -175,8 +151,7 @@ func ReadCommands(body io.Reader) (Push, error) {
 		}
 		text := strings.TrimSuffix(string(line), "\n")
 		if strings.HasPrefix(text, "shallow ") {
-			// Sent before the commands by a shallow clone; git reads no
-			// capabilities from these lines.
+			// From a shallow clone; git reads no capabilities from these lines.
 			if strings.Contains(text, "\x00") {
 				return Push{}, fmt.Errorf("%w: NUL in shallow line", ErrorMalformed)
 			}
@@ -186,8 +161,7 @@ func ReadCommands(body io.Reader) (Push, error) {
 			text, capabilities, _ = strings.Cut(text, "\x00")
 			beforeFirstCommand = false
 		} else if strings.Contains(text, "\x00") {
-			// git cuts every line at a NUL; the ref name it uses would
-			// differ from the one checked here.
+			// git cuts the line at a NUL and would use another ref name.
 			return Push{}, fmt.Errorf("%w: NUL in command", ErrorMalformed)
 		}
 		if strings.HasPrefix(text, "push-cert") {
@@ -199,9 +173,7 @@ func ReadCommands(body io.Reader) (Push, error) {
 		}
 		push.Updates = append(push.Updates, update)
 	}
-	// A superset of how git finds the capability: a client that only looks
-	// like it announces options gets its next packets read as options, and
-	// refused if they are not.
+	// Broader than git's test: a false hit reads the next packets as options.
 	if strings.Contains(capabilities, pushOptionsCapability) {
 		for {
 			line, flush, readError := readPacket(reader, &consumed)
@@ -213,8 +185,7 @@ func ReadCommands(body io.Reader) (Push, error) {
 			}
 			option := strings.TrimSuffix(string(line), "\n")
 			if strings.ContainsFunc(option, func(character rune) bool { return character < 0x20 || character == 0x7f }) {
-				// git cuts an option at a NUL, and its client sends no
-				// line breaks.
+				// git cuts an option at a NUL, and its client sends no line breaks.
 				return Push{}, fmt.Errorf("%w: control character in push option", ErrorMalformed)
 			}
 			push.Options = append(push.Options, option)
@@ -281,10 +252,7 @@ func isObjectID(text string) bool {
 	return true
 }
 
-// ValidReference applies the rules of git check-ref-format: no control
-// characters, space, ~ ^ : ? * [ or backslash, no "..", "@{" or "//", no
-// component starting with "." or ending with ".lock", not ending with "/"
-// or ".".
+// ValidReference applies the rules of git check-ref-format.
 func ValidReference(reference string) bool {
 	if reference == "" || reference == "@" || strings.HasSuffix(reference, "/") || strings.HasSuffix(reference, ".") ||
 		strings.Contains(reference, "..") || strings.Contains(reference, "@{") || strings.Contains(reference, "//") {

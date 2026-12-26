@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package proxy is the secretkeeper HTTP handler: it authenticates the agent,
-// matches the request against the rules, injects secrets, forwards the
-// request and cleans up the response.
+// Package proxy is the HTTP handler: it authenticates the agent, matches the
+// rules, injects secrets, forwards the request and redacts the response.
 package proxy
 
 import (
@@ -37,41 +36,30 @@ import (
 	"code.shadowhunt.de/open-source/secretkeeper/internal/target"
 )
 
-// overrideHeaders let some upstream frameworks change the method or path
-// after the rule check; they never reach the upstream.
+// overrideHeaders would change method or path behind the rule check: dropped.
 var overrideHeaders = []string{
 	"X-Http-Method-Override", "X-Http-Method", "X-Method-Override", "X-Original-Url", "X-Rewrite-Url",
 }
 
-// RequestIDHeader carries the request id back to the agent (never
-// upstream).
+// RequestIDHeader goes back to the agent, never upstream.
 const RequestIDHeader = "X-Secretkeeper-Request-Id"
 
-// Options for a Server.
 type Options struct {
 	// RootCAs replaces the system roots for rules without ca_file (tests).
 	RootCAs *x509.CertPool
 	// EgressPrivateCIDRs allows private CONNECT targets (tests only).
 	EgressPrivateCIDRs []netip.Prefix
-	// EgressHosts gives CONNECT host names a fixed address instead of a
-	// DNS lookup (tests only: the tests need no DNS).
+	// EgressHosts gives CONNECT hosts a fixed address instead of DNS (tests only).
 	EgressHosts map[string]netip.Addr
-	// ClientHelloTimeout replaces how long a tunnel waits for the
-	// client's TLS ClientHello (tests); zero means 10 seconds.
+	// ClientHelloTimeout is for tests; zero means 10 seconds.
 	ClientHelloTimeout time.Duration
 }
 
-// tunnelIdleTimeout is how long a tunnel or WebSocket may be without
-// traffic in either direction (listen.tunnel_idle_seconds): it holds a
-// slot of its agent.
 func (server *Server) tunnelIdleTimeout() time.Duration {
 	return server.state.configuration.Listen.TunnelIdle
 }
 
-// responseIdleTimeout is how long an upstream may stay silent in the
-// middle of a response body (listen.response_idle_seconds). A stream has
-// no total timeout; an upstream that is silent for as long as it may take
-// for the header is gone.
+// A stream has no total timeout: only silence ends it.
 func (server *Server) responseIdleTimeout() time.Duration {
 	return server.state.configuration.Listen.ResponseIdle
 }
@@ -83,10 +71,8 @@ type Server struct {
 	options      Options
 	ownAddresses []netip.Addr
 	state        *configurationState // fixed at New, no reload
-	// limiter counts open requests per agent.
-	limiter concurrencyLimiter
-	// rates meters the requests of each agent.
-	rates rateLimiter
+	limiter      concurrencyLimiter
+	rates        rateLimiter
 	// connections tracks hijacked connections and handlers for Shutdown.
 	connections connectionTracker
 }
@@ -100,12 +86,11 @@ type configurationState struct {
 type ruleRuntime struct {
 	transport     *http.Transport
 	redaction     *redact.Set
-	injectedQuery []string // injected query parameters
+	injectedQuery []string
 	credentials   credentialPolicy
 }
 
-// New returns a Server for configuration. A changed configuration needs
-// a restart; there is no reload.
+// New returns a Server; a changed configuration needs a restart.
 func New(logger *logging.Logger, registry *metrics.Registry, configuration *config.Config, options Options) *Server {
 	server := &Server{logger: logger, metrics: registry, options: options, ownAddresses: ownAddresses()}
 	agentNames := make([]string, 0, len(configuration.Agents))
@@ -119,8 +104,7 @@ func New(logger *logging.Logger, registry *metrics.Registry, configuration *conf
 		rules:         map[*config.Rule]*ruleRuntime{},
 		egress:        newDialer(options.EgressPrivateCIDRs, server.ownAddresses),
 	}
-	// Every response is scanned for every secret: a rule without a secret
-	// on the same host may still answer with one another rule sends there.
+	// Every response is scanned for every secret, whichever rule handles it.
 	redaction := redactSet(configuration)
 	for _, rule := range configuration.Rules {
 		state.rules[rule] = &ruleRuntime{
@@ -150,8 +134,7 @@ type requestDetails struct {
 	denied               bool
 	// retryAfterSeconds is the Retry-After of a 429; at least 1.
 	retryAfterSeconds int
-	// ruleTrace says rule by rule why the request is denied; only set
-	// while the security class logs at debug level.
+	// Only set while the security class logs at debug level.
 	ruleTrace []slog.Attr
 	// cancelUpstream ends the upstream request (idle timeout).
 	cancelUpstream context.CancelCauseFunc
@@ -185,17 +168,14 @@ func (details *requestDetails) attributes() []slog.Attr {
 	return attributes
 }
 
-// closing returns the attributes of the access line that ends a request:
-// what the request was, the status it ended with, what the caller adds,
-// and how long it took.
+// closing returns the attributes of the access line that ends a request.
 func (details *requestDetails) closing(status int, extra ...slog.Attr) []slog.Attr {
 	attributes := append(details.attributes(), slog.Int("status", status))
 	attributes = append(attributes, extra...)
 	return append(attributes, slog.Int64("duration_ms", time.Since(details.start).Milliseconds()))
 }
 
-// byteCounts returns the attributes for the bytes that came from the
-// client and the bytes that went to it.
+// byteCounts: bytes from the client, bytes to the client.
 func byteCounts(bytesIn, bytesOut int64) []slog.Attr {
 	return []slog.Attr{slog.Int64("bytes_in", bytesIn), slog.Int64("bytes_out", bytesOut)}
 }
@@ -203,9 +183,7 @@ func byteCounts(bytesIn, bytesOut int64) []slog.Attr {
 // maximumPathArea bounds the path area in keys and summary lines.
 const maximumPathArea = 64
 
-// pathArea is the part of the path that repeated denials are grouped by:
-// its first two segments, or the matched pattern where the rule logs only
-// that (log_path: prefix).
+// pathArea groups repeated denials: the first two segments or the matched pattern.
 func (details *requestDetails) pathArea() string {
 	switch {
 	case details.logPath != "":
@@ -218,12 +196,7 @@ func (details *requestDetails) pathArea() string {
 	return area[:min(len(area), maximumPathArea)]
 }
 
-// denialGroup describes a denial for the summary of repeated ones: the
-// key they are counted by, the coarse group (agent, reason) and the detail
-// of the key. Denials count together when the agent (or, while none is
-// known, the source address), the target, the reason and the area of the
-// path are the same. So an agent that tries one path after another leaves
-// lines for each area, not ten lines for the whole host.
+// denialGroup keys a denial by agent (or source), target, reason and path area.
 func (details *requestDetails) denialGroup(reason string) (key string, group, detail []slog.Attr) {
 	group = []slog.Attr{slog.String("reason", reason)}
 	key = details.agent
@@ -246,7 +219,6 @@ func (details *requestDetails) denialGroup(reason string) (key string, group, de
 	return key, group, detail
 }
 
-// ServeHTTP implements http.Handler.
 func (server *Server) ServeHTTP(responseWriter http.ResponseWriter, request *http.Request) {
 	server.connections.handlers.Add(1)
 	defer server.connections.handlers.Add(-1)
@@ -263,15 +235,13 @@ func (server *Server) ServeHTTP(responseWriter http.ResponseWriter, request *htt
 
 	state := server.state
 	if !server.logger.Healthy() {
-		// Fail-closed: without a working audit log nothing is forwarded.
-		// The probe line tells whether the log works again.
+		// Fail-closed without an audit log; the probe line tells when it works again.
 		if logError := server.logger.Log(logging.Security, slog.LevelWarn, "security.log_recovered", "log writable again after a write error", details.attributes()...); logError != nil {
 			writeErrorResponse(responseWriter, http.StatusServiceUnavailable, "log_unavailable", "proxy cannot log, request refused")
 			return
 		}
 	}
 
-	// Agent identity.
 	identity := auth.Identify(request.Header, state.configuration.Agents)
 	switch {
 	case !identity.Found:
@@ -287,8 +257,7 @@ func (server *Server) ServeHTTP(responseWriter http.ResponseWriter, request *htt
 		return
 	}
 
-	// Every request with a valid token counts against the rate, whatever
-	// becomes of it: denials cost a log line as well.
+	// Denials count against the rate too: they cost a log line.
 	if admitted, retryAfterSeconds := server.rates.admit(identity.Agent.Name, identity.Agent.MaxRequestsPerMinute, details.start); !admitted {
 		details.retryAfterSeconds = retryAfterSeconds
 		server.deny(responseWriter, details, http.StatusTooManyRequests, "security.limit_exceeded", "rate_limit", "too many requests per minute for this agent",
@@ -303,8 +272,7 @@ func (server *Server) ServeHTTP(responseWriter http.ResponseWriter, request *htt
 	defer server.limiter.release(identity.Agent.Name)
 
 	if request.Method == "TRACE" || request.Method == "TRACK" {
-		// TRACE echoes the request, injected secrets included, in a body
-		// type that is not text; never forwarded.
+		// TRACE echoes the request, injected secrets included.
 		server.deny(responseWriter, details, http.StatusForbidden, "security.no_rule", "method_not_allowed", "TRACE and TRACK are never forwarded")
 		return
 	}
@@ -351,18 +319,12 @@ func (server *Server) ServeHTTP(responseWriter http.ResponseWriter, request *htt
 	}
 
 	if upgrades := request.Header.Values("Upgrade"); len(upgrades) > 0 {
-		// Only WebSocket upgrades; other protocols (h2c, TLS upgrade,
-		// custom) would leave the checked HTTP path. The scheme in the
-		// proxy URL may be https as well as wss: clients that derive the
-		// WebSocket URL from an HTTP base URL keep its path, and a rule for
-		// an https target covers wss anyway.
+		// Only WebSocket: h2c and other upgrades would leave the checked HTTP path.
 		if len(upgrades) > 1 || !strings.EqualFold(strings.TrimSpace(upgrades[0]), "websocket") {
 			server.deny(responseWriter, details, http.StatusForbidden, "security.upgrade_denied", "upgrade_denied", "only WebSocket upgrades are allowed")
 			return
 		}
-		// After the 101 the bytes pass in both directions without being
-		// read, so no response is scanned for secrets there. The rule that
-		// handles the request has to allow that itself.
+		// After the 101 nothing is scanned for secrets: the rule has to allow that.
 		if !match.Rule.WebSocket {
 			server.deny(responseWriter, details, http.StatusForbidden, "security.upgrade_denied", "websocket_not_allowed", "the rule does not allow WebSockets")
 			return
@@ -378,11 +340,9 @@ func (server *Server) ServeHTTP(responseWriter http.ResponseWriter, request *htt
 	server.forward(responseWriter, request, state, state.rules[match.Rule], match.Rule, details, identity.Header)
 }
 
-// checkPush reads the ref updates of a push and rejects refs the rule
-// does not allow. The body is restored for forwarding.
+// checkPush refuses what the rule does not allow and restores the body.
 func (server *Server) checkPush(responseWriter http.ResponseWriter, request *http.Request, match *config.Match, details *requestDetails) bool {
-	// Every coding of every Content-Encoding line: an upstream that unpacks
-	// the body would read other commands than the ones checked here.
+	// An upstream that unpacks the body would read other commands than checked.
 	for _, contentEncoding := range request.Header.Values("Content-Encoding") {
 		for _, coding := range strings.Split(contentEncoding, ",") {
 			if coding = strings.TrimSpace(coding); coding != "" && !strings.EqualFold(coding, "identity") {
@@ -402,8 +362,7 @@ func (server *Server) checkPush(responseWriter http.ResponseWriter, request *htt
 			return false
 		}
 	}
-	// Forges act on push options (merge requests, CI variables, repository
-	// settings), so the refs alone do not say what a push does.
+	// Forges act on push options: merge requests, CI variables, settings.
 	for _, option := range push.Options {
 		if !match.Rule.Git.AllowsPushOption(option) {
 			name, _, _ := strings.Cut(option, "=")
@@ -416,8 +375,7 @@ func (server *Server) checkPush(responseWriter http.ResponseWriter, request *htt
 	return true
 }
 
-// maximumLoggedOption bounds the name of a refused push option in the log;
-// its value is not logged.
+// The name of a refused push option is logged up to here, its value never.
 const maximumLoggedOption = 100
 
 type joinedBody struct {
@@ -427,23 +385,19 @@ type joinedBody struct {
 
 func (body *joinedBody) Close() error { return body.closer.Close() }
 
-// deny logs a security line and an access line (unless suppressed) and
-// answers with a generic JSON error.
+// deny logs the denial and answers with a generic JSON error.
 func (server *Server) deny(responseWriter http.ResponseWriter, details *requestDetails, status int, event, reason, detail string, extra ...slog.Attr) {
 	status, reason = server.logDenial(details, status, event, reason, detail, extra...)
 	switch status {
 	case http.StatusProxyAuthRequired:
 		responseWriter.Header().Set("Proxy-Authenticate", `Basic realm="secretkeeper"`)
 	case http.StatusTooManyRequests:
-		// Clients that honour it back off instead of retrying at once.
 		responseWriter.Header().Set("Retry-After", strconv.Itoa(max(details.retryAfterSeconds, 1)))
 	}
 	writeErrorResponse(responseWriter, status, reason, publicMessage(status))
 }
 
-// logDenial records a denial: metric, security line and access line
-// (unless suppressed). It returns the status and reason to answer with;
-// a failed security line turns them into 503 log_unavailable.
+// logDenial returns what to answer: 503 log_unavailable when the line fails.
 func (server *Server) logDenial(details *requestDetails, status int, event, reason, detail string, extra ...slog.Attr) (int, string) {
 	details.denied = true
 	server.metrics.Increment("secretkeeper_denied_total", "reason", reason)
@@ -464,13 +418,10 @@ func (server *Server) logDenial(details *requestDetails, status int, event, reas
 	return status, reason
 }
 
-// maximumReportedNames bounds the names in one security.credential_dropped
-// line; the agent chooses them.
+// The agent chooses the names in security.credential_dropped: bounded.
 const maximumReportedNames = 10
 
-// reportDroppedCredentials logs which credentials of the client a rule
-// with a secret did not forward: the names, never the values. Repeats are
-// summarized like denials.
+// reportDroppedCredentials logs names, never values; repeats are summarized.
 func (server *Server) reportDroppedCredentials(details *requestDetails, names []string) error {
 	server.metrics.Increment("secretkeeper_credentials_dropped_total", "agent", details.agent, "rule", details.rule)
 	group := []slog.Attr{slog.String("reason", "credential_dropped"), slog.String("agent", details.agent)}
@@ -546,8 +497,6 @@ func (server *Server) forward(responseWriter http.ResponseWriter, request *http.
 		}
 	}()
 
-	// While the upstream class logs at debug level, how the request got
-	// its connection is noted for the line upstream.connection.
 	var connection *connectionTrace
 	if server.logger.Enabled(logging.Upstream, slog.LevelDebug) {
 		connection = &connectionTrace{}
@@ -581,8 +530,7 @@ func (server *Server) forward(responseWriter http.ResponseWriter, request *http.
 			}
 			inject(outgoing, rule)
 			if !runtime.redaction.Empty() {
-				// The body is scanned: gzip is the only encoding unpacked,
-				// the agent gets it decoded. Ranges are not sent: a secret
+				// Only gzip is unpacked for the scan. No ranges: a secret
 				// fetched in pieces shorter than a pattern is not found.
 				outgoing.Header.Set("Accept-Encoding", "gzip")
 				outgoing.Header.Del("Range")
@@ -609,8 +557,7 @@ func (server *Server) forward(responseWriter http.ResponseWriter, request *http.
 			server.upstreamError(errorResponseWriter, details, upstreamFailure)
 		},
 	}
-	// The upstream request ends with the client's, or when the upstream
-	// stays silent in the middle of the body (see idleBody).
+	// idleBody cancels it when the upstream goes silent.
 	upstreamContext, cancelUpstream := context.WithCancelCause(request.Context())
 	defer cancelUpstream(nil)
 	details.cancelUpstream = cancelUpstream
@@ -644,8 +591,7 @@ type recorder struct {
 	idleTimeout time.Duration       // of the WebSocket
 }
 
-// Hijack hands ReverseProxy the connection for a WebSocket, counted for
-// the access line and closed by Shutdown.
+// Hijack hands ReverseProxy the WebSocket connection, counted and tracked.
 func (responseRecorder *recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	connection, readWriter, hijackError := http.NewResponseController(responseRecorder.ResponseWriter).Hijack()
 	if hijackError != nil {
@@ -661,9 +607,8 @@ func (responseRecorder *recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) 
 	return counted, readWriter, nil
 }
 
-// countingConnection is the agent's side of a WebSocket: it counts the
-// bytes and ends the connection when neither direction carried anything
-// for idleTimeout, like a tunnel (it holds a slot of the agent).
+// countingConnection is the agent's side of a WebSocket: it counts bytes and
+// closes when both directions were idle for idleTimeout.
 type countingConnection struct {
 	net.Conn
 	connections   *connectionTracker
@@ -703,8 +648,7 @@ func (connection *countingConnection) Close() error {
 
 func (responseRecorder *recorder) WriteHeader(statusCode int) {
 	if statusCode < 200 && statusCode != http.StatusSwitchingProtocols {
-		// Informational responses (100, 103) are dropped: their headers
-		// are not masked and the agent does not need them.
+		// 1xx responses are dropped: their headers are not masked.
 		return
 	}
 	if responseRecorder.status == 0 {
@@ -727,9 +671,7 @@ func (responseRecorder *recorder) Unwrap() http.ResponseWriter {
 	return responseRecorder.ResponseWriter
 }
 
-// countingReader counts the request body bytes. The transport reads the
-// body in its own goroutine and may still be reading when the upstream
-// answered early, while the handler reads the count for the access line.
+// countingReader is atomic: the transport may still read when the handler logs.
 type countingReader struct {
 	source io.ReadCloser
 	count  atomic.Int64

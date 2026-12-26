@@ -29,8 +29,7 @@ func render(template config.Template) string {
 	return builder.String()
 }
 
-// inject applies the rule's injections to the outgoing request: every
-// existing occurrence is removed first, then the rule's value is set.
+// inject removes every existing occurrence before it sets the rule's value.
 func inject(outgoing *http.Request, rule *config.Rule) {
 	query := outgoing.URL.RawQuery
 	for _, injection := range rule.Inject {
@@ -49,8 +48,7 @@ func inject(outgoing *http.Request, rule *config.Rule) {
 	outgoing.URL.RawQuery = query
 }
 
-// setQuery removes every parameter named name (case-insensitive, after
-// decoding) and appends name=value.
+// setQuery replaces the parameter, matched case-insensitively after decoding.
 func setQuery(rawQuery, name, value string) string {
 	remaining := removeQuery(rawQuery, []string{name})
 	if remaining != "" {
@@ -73,8 +71,7 @@ func removeQuery(rawQuery string, names []string) string {
 	return strings.Join(keep, "&")
 }
 
-// redactSet builds the response redaction set: every loaded secret and
-// the "user:password" of every basic auth injection.
+// redactSet holds every secret and the "user:password" of basic injections.
 func redactSet(configuration *config.Config) *redact.Set {
 	var extras []redact.Extra
 	for _, rule := range configuration.Rules {
@@ -88,7 +85,6 @@ func redactSet(configuration *config.Config) *redact.Set {
 	return redact.NewSetWith(configuration.Secrets, extras)
 }
 
-// injectedQuery lists the query parameters the rule sets.
 func injectedQuery(rule *config.Rule) []string {
 	var names []string
 	for _, injection := range rule.Inject {

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package metrics keeps a few counters, gauges and histograms and writes
-// them in the Prometheus text format. Labels never contain paths or hosts
-// without a rule.
+// Package metrics writes counters, gauges and histograms in the Prometheus text
+// format. Labels never contain paths, or hosts without a rule.
 package metrics
 
 import (
@@ -15,7 +14,6 @@ import (
 	"time"
 )
 
-// Registry holds counters, gauges and histograms.
 type Registry struct {
 	mutex      sync.Mutex
 	help       map[string]string
@@ -25,30 +23,22 @@ type Registry struct {
 	histograms map[string]*Histogram
 	Streams    atomic.Int64 // open forwarded requests
 	Tunnels    atomic.Int64 // open CONNECT tunnels
-	// UpstreamConnections are the open connections to upstreams, in use or
-	// idle in a pool; tunnels are not among them.
+	// In use or idle in a pool; tunnels are not among them.
 	UpstreamConnections atomic.Int64
-	// RequestDuration is the time of forwarded requests from their arrival
-	// to the end of the response, UpstreamDuration the time an upstream
-	// took for its response headers.
+	// Arrival to end of response, and the upstream's time to its response headers.
 	RequestDuration, UpstreamDuration Histogram
 }
 
-// durationBounds are the upper bounds of the histogram buckets in seconds:
-// from the proxy's own share of a small request to a stream of a quarter
-// of an hour.
+// durationBounds are the upper bounds of the buckets in seconds.
 var durationBounds = [...]float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 300, 900}
 
-// Histogram counts durations in fixed buckets. It has no labels, so its
-// size does not depend on the configuration.
+// Histogram counts durations in fixed buckets, without labels.
 type Histogram struct {
-	// buckets count the durations up to each bound that are above the
-	// bound before; the last one counts everything beyond.
+	// Not cumulative; the last one counts everything beyond the bounds.
 	buckets     [len(durationBounds) + 1]atomic.Uint64
 	nanoseconds atomic.Int64
 }
 
-// Observe counts one duration.
 func (histogram *Histogram) Observe(duration time.Duration) {
 	duration = max(duration, 0)
 	bucket := len(durationBounds)
@@ -62,8 +52,7 @@ func (histogram *Histogram) Observe(duration time.Duration) {
 	histogram.nanoseconds.Add(int64(duration))
 }
 
-// write adds the histogram in the text format: cumulative buckets, the
-// sum in seconds and the count.
+// write adds cumulative buckets, the sum in seconds and the count.
 func (histogram *Histogram) write(output *strings.Builder, name string) {
 	count := uint64(0)
 	for index, bound := range durationBounds {
@@ -96,7 +85,6 @@ func New() *Registry {
 	return registry
 }
 
-// histogram declares a histogram.
 func (registry *Registry) histogram(name, help string, histogram *Histogram) {
 	registry.help[name], registry.kind[name] = help, "histogram"
 	registry.histograms[name] = histogram
@@ -132,7 +120,6 @@ func (registry *Registry) Add(name string, amount float64, labels ...string) {
 	}
 }
 
-// Increment adds one.
 func (registry *Registry) Increment(name string, labels ...string) { registry.Add(name, 1, labels...) }
 
 // WriteTo writes all metrics, sorted by name.

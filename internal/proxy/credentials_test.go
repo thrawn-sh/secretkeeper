@@ -46,8 +46,7 @@ func credentialServices(port string) string {
 `, port)
 }
 
-// A rule that injects a secret forwards that credential only: what the
-// client adds itself is dropped, and so are cookies the upstream sets.
+// A rule with a secret drops client credentials and the upstream's cookies.
 func TestClientCredentialsDropped(test *testing.T) {
 	recorder := &recordingHandler{}
 	upstream, roots := tlsUpstream(test, cookieSetter{next: recorder}, false)
@@ -116,8 +115,7 @@ func TestClientCredentialsDropped(test *testing.T) {
 		test.Errorf("Set-Cookie with forward_credentials: %q", cookies)
 	}
 
-	// Without a secret nothing is dropped: there is no credential to
-	// compete with.
+	// Without a secret nothing is dropped.
 	received, response = send("/plain/x")
 	check(received, []string{"Authorization", "Cookie", "Private-Token", "X-Custom-Token", "X-Auth-Email", "Ocp-Apim-Subscription-Key"}, query)
 	if received.header.Get("X-Api-Key") != "" || len(response.Header.Values("Set-Cookie")) != 1 {
@@ -125,8 +123,7 @@ func TestClientCredentialsDropped(test *testing.T) {
 	}
 }
 
-// The header that carried the agent token is removed without a report, in
-// whichever header the client sent it.
+// The header that carried the agent token is removed without a report.
 func TestAgentTokenIsNotAForeignCredential(test *testing.T) {
 	recorder := &recordingHandler{}
 	upstream, roots := tlsUpstream(test, recorder, false)
@@ -144,8 +141,7 @@ func TestAgentTokenIsNotAForeignCredential(test *testing.T) {
 	}
 }
 
-// When the line about a dropped credential cannot be written, the request
-// is refused like every other request without a working audit log.
+// Without the line about a dropped credential the request is refused.
 func TestDroppedCredentialFailsClosed(test *testing.T) {
 	recorder := &recordingHandler{}
 	upstream, roots := tlsUpstream(test, recorder, false)

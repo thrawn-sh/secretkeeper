@@ -7,22 +7,15 @@ import (
 	"strings"
 )
 
-// TokenPrefix starts every agent token: the prefix and 32 random bytes in
-// base64url (package auth creates and checks them).
+// TokenPrefix starts every agent token (see package auth).
 const TokenPrefix = "skp_"
 
-// tokenLikeLength is how many base64url characters behind the prefix make
-// a text look like an agent token. It is less than a whole token has, so a
-// token that was cut off is treated like a whole one.
+// Less than a whole token, so a token that was cut off counts as one.
 const tokenLikeLength = 20
 
-// tokenMarker takes the place of a token-shaped text.
 const tokenMarker = TokenPrefix + "[REDACTED]"
 
-// nextToken returns the next part of text at or behind from that is shaped
-// like an agent token. Without one, start is -1. Everything that must not
-// let a token pass (headers to upstreams, log lines) asks here, so they
-// agree on what a token looks like.
+// nextToken defines what is shaped like a token; start is -1 without one.
 func nextToken(text string, from int) (start, end int) {
 	for {
 		index := strings.Index(text[from:], TokenPrefix)
@@ -46,16 +39,12 @@ func isBase64URLCharacter(character byte) bool {
 		character >= '0' && character <= '9' || character == '-' || character == '_'
 }
 
-// ContainsToken reports whether text contains something shaped like an
-// agent token.
 func ContainsToken(text string) bool {
 	start, _ := nextToken(text, 0)
 	return start >= 0
 }
 
-// MaskTokens replaces everything in line that is shaped like an agent
-// token and returns how many places it replaced. Without one it returns
-// line itself.
+// MaskTokens returns line itself when nothing is shaped like a token.
 func MaskTokens(line []byte) ([]byte, int) {
 	if !bytes.Contains(line, []byte(TokenPrefix)) {
 		return line, 0

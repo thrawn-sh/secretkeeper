@@ -407,8 +407,7 @@ func TestWebSocketUpgrade(test *testing.T) {
 	if ids := response.Header.Values(RequestIDHeader); len(ids) != 1 {
 		test.Errorf("request ids: %q", ids)
 	}
-	// The access line reports the 101 and the bytes of the upgraded
-	// connection.
+	// The access line reports the 101 and the bytes of the upgraded connection.
 	_ = connection.Close()
 	waitFor(test, func() bool { return strings.Contains(testHarness.logs.String(), `"event":"access.forwarded"`) })
 	logs := testHarness.logs.String()
@@ -482,8 +481,7 @@ services:
     methods: [GET]
     paths: [/]
 `, port, port)
-	// localhost resolves to a loopback address: only allowed with the
-	// test-only private range.
+	// localhost is loopback: only allowed with the test-only private range.
 	testHarness := newHarness(test, yaml, harnessOptions{egressPrivateCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}, egressHosts: testHostAddresses})
 	proxyAddress, _ := url.Parse(testHarness.proxy.URL)
 	proxyAddress.User = url.UserPassword("agent", testHarness.tokens["a"])
@@ -542,8 +540,7 @@ services:
 	}
 }
 
-// waitFor polls a condition that becomes true after a goroutine finishes
-// (the tunnel's access line is written when both directions close).
+// waitFor polls a condition that a finishing goroutine makes true.
 func waitFor(test *testing.T, condition func() bool) {
 	test.Helper()
 	deadline := time.Now().Add(5 * time.Second)

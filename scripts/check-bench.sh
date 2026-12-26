@@ -1,18 +1,12 @@
 #!/bin/sh
-# Runs the benchmarks and checks them against limits. Used locally
-# (mise run bench) and in CI.
+# Runs the benchmarks and checks their limits, for mise run bench and CI
+# (bench/README.md).
 #
-#   scripts/check-bench.sh   (run from the module root)
+#   scripts/check-bench.sh   (from the module root)
 #
-# The limits are ratios between benchmarks of the same run, so they hold on
-# a fast and on a slow machine: what a thousand secrets cost compared with
-# one, what a request through the proxy costs compared with a direct one.
-# One limit is a time: a small request may take at most 5 ms longer through
-# the proxy than directly, which is several times what a slow machine needs.
-# Every benchmark runs BENCH_COUNT times (default 3) for BENCH_TIME each
-# (default 0.5s); the best run counts, which keeps a busy machine from
-# failing the check. bench/README.md explains the benchmarks and has the
-# figures of a full run.
+# The limits are ratios within one run, and one time (5 ms added by the
+# proxy). Every benchmark runs BENCH_COUNT times (default 3) for BENCH_TIME
+# (default 0.5s); the best run counts.
 set -eu
 [ -f go.mod ] || { echo "check-bench: run from the module root" >&2; exit 1; }
 

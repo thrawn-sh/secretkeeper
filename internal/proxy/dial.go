@@ -22,8 +22,7 @@ type SSRFError struct{}
 
 func (*SSRFError) Error() string { return "target address not allowed" }
 
-// blockedPrefixes are special-purpose ranges not covered by the netip
-// predicates, including translation ranges that could reach IPv4 inside.
+// Special-purpose ranges the netip predicates miss, including IPv4 translation.
 var blockedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
 	netip.MustParsePrefix("100.64.0.0/10"),
@@ -43,8 +42,7 @@ var blockedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("fec0::/10"),
 }
 
-// Blocked reports whether an address is private or special without an
-// explicit allowance.
+// Blocked reports whether an address needs an allowance (private or special).
 func Blocked(address netip.Addr) bool {
 	address = address.Unmap()
 	if !address.IsGlobalUnicast() || address.IsPrivate() || address.IsLoopback() {
@@ -58,7 +56,6 @@ func Blocked(address netip.Addr) bool {
 	return false
 }
 
-// ownAddresses returns the addresses of the local interfaces.
 func ownAddresses() []netip.Addr {
 	interfaceAddresses, interfaceError := net.InterfaceAddrs()
 	if interfaceError != nil {
@@ -73,8 +70,7 @@ func ownAddresses() []netip.Addr {
 	return addresses
 }
 
-// control checks every address the dialer connects to, after DNS
-// resolution, so DNS rebinding cannot bypass the check.
+// control runs after DNS resolution, so rebinding cannot bypass it.
 func control(allowed []netip.Prefix, localAddresses []netip.Addr) func(string, string, syscall.RawConn) error {
 	return func(_, address string, _ syscall.RawConn) error {
 		addressAndPort, parseError := netip.ParseAddrPort(address)
@@ -82,10 +78,7 @@ func control(allowed []netip.Prefix, localAddresses []netip.Addr) func(string, s
 			return &SSRFError{}
 		}
 		resolved := addressAndPort.Addr().Unmap()
-		// The proxy's own addresses come first: a broad private_cidrs
-		// entry must not open the proxy itself (health port) to a rule.
-		// Loopback is excluded here; it is blocked below unless a rule
-		// names it explicitly.
+		// First: a broad private_cidrs entry must not open the proxy's own ports.
 		for _, ownAddress := range localAddresses {
 			if ownAddress == resolved && !resolved.IsLoopback() {
 				return &SSRFError{}
@@ -103,8 +96,7 @@ func control(allowed []netip.Prefix, localAddresses []netip.Addr) func(string, s
 	}
 }
 
-// Timeouts for upstream connections. How long an upstream may take for its
-// response header is a setting (listen.response_idle_seconds).
+// The response header timeout is a setting (listen.response_idle_seconds).
 const (
 	dialTimeout           = 10 * time.Second
 	tlsTimeout            = 10 * time.Second
@@ -115,8 +107,7 @@ func newDialer(allowed []netip.Prefix, localAddresses []netip.Addr) *net.Dialer 
 	return &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second, Control: control(allowed, localAddresses)}
 }
 
-// countedConnection is a connection to an upstream; the metrics count it
-// while it is open.
+// countedConnection is counted in the metrics while it is open.
 type countedConnection struct {
 	net.Conn
 	registry *metrics.Registry
@@ -130,7 +121,6 @@ func (connection *countedConnection) Close() error {
 	return connection.Conn.Close()
 }
 
-// countingDial returns dial with every connection it opens counted.
 func countingDial(dial func(context.Context, string, string) (net.Conn, error), registry *metrics.Registry) func(context.Context, string, string) (net.Conn, error) {
 	return func(dialContext context.Context, network, address string) (net.Conn, error) {
 		connection, dialError := dial(dialContext, network, address)
@@ -143,8 +133,7 @@ func countingDial(dial func(context.Context, string, string) (net.Conn, error), 
 	}
 }
 
-// newTransport returns the pooled transport of one rule. Pools are never
-// shared between rules, so TLS settings and address allowances never mix.
+// One pool per rule: TLS settings and address allowances never mix.
 func newTransport(rule *config.Rule, localAddresses []netip.Addr, roots *x509.CertPool, registry *metrics.Registry, responseIdle time.Duration) *http.Transport {
 	if rule.RootCAs != nil {
 		roots = rule.RootCAs

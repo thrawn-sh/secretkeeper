@@ -30,8 +30,7 @@ import (
 	"code.shadowhunt.de/open-source/secretkeeper/internal/secret"
 )
 
-// canary is the prefix of every secret value in these tests. After all
-// tests, the collected log output must not contain it in any encoding.
+// canary starts every secret value; the collected logs must not contain it.
 var canary = func() string {
 	var randomBytes [8]byte
 	_, _ = rand.Read(randomBytes[:])
@@ -58,9 +57,7 @@ func (synchronized *synchronizedBuffer) String() string {
 	return synchronized.buffer.String()
 }
 
-// leaks returns the encodings in which a secret appears in text. Each
-// secret is canary+"-"+name, so the raw prefix, its URL and JSON forms
-// all contain canary; base64, hex and query forms are checked per value.
+// leaks returns the encodings in which a secret appears in text.
 func leaks(text string, values []string) []string {
 	var found []string
 	if strings.Contains(text, canary) {
@@ -99,8 +96,7 @@ func TestMain(testMain *testing.M) {
 		fmt.Fprintf(os.Stderr, "CANARY LEAK in log output: %v\n", found)
 		exitCode = 1
 	}
-	// The whole suite must have produced log lines to search; a run of
-	// some tests or of benchmarks alone (-run) has only a part of them.
+	// Only the whole suite has every log line to search.
 	wholeSuite := flag.Lookup("test.run").Value.String() == ""
 	if wholeSuite && strings.Count(allLogs.String(), "\n") < 10 {
 		fmt.Fprintln(os.Stderr, "canary check saw almost no log output")
@@ -119,20 +115,18 @@ type harness struct {
 }
 
 type harnessOptions struct {
-	roots              *x509.CertPool
-	egressPrivateCIDRs []netip.Prefix
-	extraLogOutput     io.Writer
-	clientHelloTimeout time.Duration
-	tunnelIdleTimeout  time.Duration
-	// responseIdleTimeout is how long an upstream may be silent in a body.
+	roots               *x509.CertPool
+	egressPrivateCIDRs  []netip.Prefix
+	extraLogOutput      io.Writer
+	clientHelloTimeout  time.Duration
+	tunnelIdleTimeout   time.Duration
 	responseIdleTimeout time.Duration
 	egressHosts         map[string]netip.Addr
 	// logLevels sets the level of single log classes (debug lines).
 	logLevels map[logging.Class]slog.Level
 }
 
-// newHarness starts a proxy with the given services/egress YAML. Agents
-// "a" and "b" exist ("b" only from 192.0.2.1).
+// newHarness starts a proxy; agents "a" and "b" exist ("b" only from 192.0.2.1).
 func newHarness(test *testing.T, yaml string, options harnessOptions) *harness {
 	test.Helper()
 	testHarness := &harness{test: test, logs: &synchronizedBuffer{}, tokens: map[string]string{}}
@@ -148,8 +142,7 @@ func newHarness(test *testing.T, yaml string, options harnessOptions) *harness {
 		if name == "b" {
 			sources = ", sources: [192.0.2.1]"
 		}
-		// A rate no test reaches by accident; the tests of the rate limit
-		// set their own.
+		// A rate no test reaches by accident.
 		fmt.Fprintf(&agents, "  %s: {token_sha256: %q, max_requests_per_minute: 1000000%s}\n", name, hash, sources)
 	}
 	configurationOptions := config.Options{LoadSecret: func(name, _ string) (*secret.Value, error) {
@@ -163,8 +156,7 @@ func newHarness(test *testing.T, yaml string, options harnessOptions) *harness {
 	if parseError != nil {
 		test.Fatalf("config: %v", parseError)
 	}
-	// Idle times as short as a test needs them; the settings are in
-	// seconds.
+	// The settings are in seconds; tests need shorter idle times.
 	if options.tunnelIdleTimeout > 0 {
 		configuration.Listen.TunnelIdle = options.tunnelIdleTimeout
 	}
@@ -189,9 +181,7 @@ func newHarness(test *testing.T, yaml string, options harnessOptions) *harness {
 	return testHarness
 }
 
-// proxyURL returns the proxy URL for an upstream test server and path.
-// agent returns the loaded agent with the given name, for tests that
-// change its limits.
+// agent returns the loaded agent, for tests that change its limits.
 func (testHarness *harness) agent(name string) *config.Agent {
 	testHarness.test.Helper()
 	for _, agent := range testHarness.configuration.Agents {

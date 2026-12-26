@@ -14,12 +14,12 @@
       "properties": {
         "proxy": { "type": "string", "description": "host:port of the proxy (default :8080)" },
         "health": { "type": "string", "description": "host:port for /healthz, /readyz, /metrics (default :9090, empty disables)" },
-        "metrics_token_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "SHA-256 of the token (secretkeeper token) that /metrics wants as Bearer from clients not on loopback; without it only loopback gets metrics" },
-        "max_connections": { "type": "integer", "minimum": 1, "maximum": 1000000, "description": "connections the proxy port holds at the same time (default 1024); every open request, stream, tunnel and idle keep-alive connection is one, further ones wait" },
-        "max_connections_per_source": { "type": "integer", "minimum": 1, "description": "how many of them one source address may hold (default: a quarter of max_connections); further ones are reset" },
+        "metrics_token_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "SHA-256 of the Bearer token for /metrics (secretkeeper token); without it only loopback gets metrics" },
+        "max_connections": { "type": "integer", "minimum": 1, "maximum": 1000000, "description": "connections on the proxy port, one per open request, stream, tunnel or idle connection (default 1024); further ones wait" },
+        "max_connections_per_source": { "type": "integer", "minimum": 1, "description": "connections of one source address (default: a quarter); further ones are reset" },
         "shutdown_seconds": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "how long open requests may finish after SIGTERM before they are cut (default 10)" },
-        "response_idle_seconds": { "type": "integer", "minimum": 1, "maximum": 86400, "description": "how long an upstream may be silent, before its response header and in the middle of a body, until the response is cut (default 900)" },
-        "tunnel_idle_seconds": { "type": "integer", "minimum": 1, "maximum": 86400, "description": "how long a CONNECT tunnel or a WebSocket may be without traffic in either direction until it is closed (default 300)" }
+        "response_idle_seconds": { "type": "integer", "minimum": 1, "maximum": 86400, "description": "how long an upstream may be silent before the header and within a body (default 900)" },
+        "tunnel_idle_seconds": { "type": "integer", "minimum": 1, "maximum": 86400, "description": "how long a tunnel or WebSocket may be without traffic (default 300)" }
       }
     },
     "log": {
@@ -46,7 +46,7 @@
       }
     },
     "egress": {
-      "description": "CONNECT pass-through without secrets, a fallback for tools that only know HTTPS_PROXY. Without this block every CONNECT is refused.",
+      "description": "CONNECT tunnels without secrets for tools that only know HTTPS_PROXY; without this block every CONNECT is refused",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -115,7 +115,7 @@
         "repos": { "type": "array", "minItems": 1, "items": { "type": "string" } },
         "fetch": { "type": "boolean" },
         "push_refs": { "type": "array", "items": { "type": "string", "pattern": "^refs/" } },
-        "push_options": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "push options (git push -o) a push may carry: the exact text, or text ending in \"*\" for any rest. Without an entry a push with options is refused" }
+        "push_options": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "allowed push options (git push -o): exact text, or a prefix ending in \"*\"; empty refuses them all" }
       }
     },
     "common": {
@@ -136,9 +136,9 @@
       "forward_credentials": {
         "type": "array",
         "items": { "type": "string" },
-        "description": "a rule that injects a secret drops credentials the client adds (headers such as Authorization and Cookie, query parameters such as access_token) and Set-Cookie of the upstream; listed here: what passes anyway. Header names, \"?name\" for a query parameter, Set-Cookie for cookies of the upstream"
+        "description": "what passes although the rule injects a secret: header names, \"?name\" for a query parameter, Set-Cookie"
       },
-      "websocket": { "type": "boolean", "default": false, "description": "allow a request of this rule to become a WebSocket (refused otherwise). After the upgrade nothing is scanned for secrets. Required on rules with a wss or ws target" }
+      "websocket": { "type": "boolean", "default": false, "description": "allow WebSockets, which are not scanned for secrets; required for a wss or ws target" }
     },
     "rule": {
       "type": "object",
@@ -174,7 +174,7 @@
         "targets": { "$ref": "#/$defs/common/targets" },
         "secret": { "type": "string", "minLength": 1, "description": "path to the secret file, e.g. /run/secrets/name, or env:NAME for an environment variable" },
         "secrets": { "type": "object", "additionalProperties": { "type": "string", "minLength": 1 }, "description": "several secrets (file paths or env:NAME), used as {secret.<key>}" },
-        "allow_short_secret": { "type": "boolean", "description": "accept secrets shorter than 20 bytes (refused otherwise: a value that can be guessed can be confirmed through the redaction marker)" },
+        "allow_short_secret": { "type": "boolean", "description": "accept secrets shorter than 20 bytes; the redaction marker confirms a guess" },
         "inject": { "$ref": "#/$defs/common/inject" },
         "private_cidrs": { "$ref": "#/$defs/common/private_cidrs" },
         "ca_file": { "$ref": "#/$defs/common/ca_file" },

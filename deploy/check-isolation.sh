@@ -1,16 +1,13 @@
 #!/bin/sh
-# Checks the intended setup with real podman networks: an agent in an
-# internal network can only reach the outside world through secretkeeper, and
-# secretkeeper injects, masks and refuses as configured. Each check prints
-# PASS, FAIL, WARN (a finding to look at) or SKIP (could not be checked,
-# e.g. without internet access).
+# Checks the setup with real podman networks: an agent in an internal
+# network only gets out through secretkeeper, which injects, masks and
+# refuses as configured. Prints PASS, FAIL, WARN or SKIP per check.
 #
 #   mise run image && mise run check-isolation
 #   deploy/check-isolation.sh [IMAGE]          (default: localhost/secretkeeper:dev)
 #
-# Needs rootless or rootful podman and internet access (for the image of
-# the test agent, the echo service and the egress checks). Everything it
-# creates is named secretkeeper-check-* and removed at the end. Settings:
+# Needs podman and internet access. Everything it creates is named
+# secretkeeper-check-* and removed at the end. Settings:
 #   CHECK_SUBNET       first three octets of the agent network (10.89.77)
 #   CHECK_AGENT_BASE   base image of the test agent (alpine)
 #   CHECK_ECHO_HOST    HTTPS service that echoes request headers (httpbin.org)
@@ -103,8 +100,7 @@ fi
 
 # ── Setup ─────────────────────────────────────────────────────────────────
 echo "== setup"
-# The test agent: alpine with the network tools, built while it still has
-# internet access.
+# The test agent, built while it still has internet access.
 mkdir "$work_directory/agent-build"
 printf 'FROM %s\nRUN apk add --no-cache curl bind-tools iproute2 netcat-openbsd\n' "$agent_base" |
   podman build -q -t "$agent_image" -f - "$work_directory/agent-build" >/dev/null
@@ -115,8 +111,7 @@ token_hash=$(echo "$token_output" | sed -n 's/^token_sha256: //p')
 file_secret=check-file-$(random_hex)
 environment_secret=check-environment-$(random_hex)
 
-# Dummy secrets only: world-readable, so the container user can read them
-# without changing ownership.
+# Dummy secrets, world-readable so the container user can read them.
 chmod 0755 "$work_directory"
 printf '%s\n' "$file_secret" >"$work_directory/file_secret"
 write_config() { # write_config PATHS_OF_THE_ECHO_RULE

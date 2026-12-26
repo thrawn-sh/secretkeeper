@@ -45,9 +45,7 @@ func (handler *recordingHandler) recorded() []recordedRequest {
 	return append([]recordedRequest(nil), handler.requests...)
 }
 
-// The agent cannot make the proxy expand placeholders: {secret} is only
-// replaced in the configuration's inject values, never in what the agent
-// sends (body, headers, path, query).
+// {secret} is only expanded in inject values, never in what the agent sends.
 func TestAgentPlaceholdersAreNotExpanded(test *testing.T) {
 	recorder := &recordingHandler{}
 	upstream, roots := tlsUpstream(test, recorder, true)
@@ -91,12 +89,8 @@ func TestAgentPlaceholdersAreNotExpanded(test *testing.T) {
 	}
 }
 
-// Request smuggling: the agent tries to make the upstream see a request
-// it did not send through the proxy (e.g. one that swallows the next
-// request, injected header included, into a body it can read later).
-// The proxy parses the agent's request itself and writes a new one
-// upstream with its own framing, so the upstream only ever sees requests
-// the proxy forwarded, each with exactly the body the proxy parsed.
+// The proxy parses the request and writes its own upstream, so the upstream only
+// sees what the proxy forwarded, with the body the proxy parsed.
 func TestRequestSmugglingDoesNotReachUpstream(test *testing.T) {
 	recorder := &recordingHandler{}
 	upstream, roots := tlsUpstream(test, recorder, false) // HTTP/1.1 upstream
@@ -104,8 +98,7 @@ func TestRequestSmugglingDoesNotReachUpstream(test *testing.T) {
 	parsed, _ := url.Parse(upstream.URL)
 	forwardPath := "/https/" + parsed.Hostname() + "/" + parsed.Port() + "/v1/x"
 	token := testHarness.tokens["a"]
-	// A complete request in upstream form, as the agent would like the
-	// upstream to see it: it would swallow the next request into its body.
+	// A whole request in upstream form; it would swallow the next one into its body.
 	smuggled := "POST /v1/smuggled HTTP/1.1\r\nHost: " + parsed.Host + "\r\nContent-Type: text/plain\r\nContent-Length: 400\r\n\r\ncaptured="
 	head := func(framing string) string {
 		return "POST " + forwardPath + " HTTP/1.1\r\nHost: proxy\r\nProxy-Authorization: Bearer " + token + "\r\n" + framing
@@ -131,8 +124,7 @@ func TestRequestSmugglingDoesNotReachUpstream(test *testing.T) {
 		}
 	}
 
-	// Forwarded: the three requests the proxy accepted (chunked, bare LF,
-	// request inside the body), the last with the smuggled text as its body.
+	// Forwarded: three requests, the last with the smuggled text as its body.
 	if received := recorder.recorded(); len(received) != 3 || received[2].body != smuggled {
 		test.Errorf("upstream received %d requests, want 3 with the smuggled text only as a body", len(received))
 	}
@@ -149,8 +141,7 @@ func TestRequestSmugglingDoesNotReachUpstream(test *testing.T) {
 	}
 }
 
-// sendRaw writes raw bytes to the proxy and returns the status code of the
-// first response ("" if none came).
+// sendRaw writes raw bytes and returns the first response's status ("" if none).
 func sendRaw(test *testing.T, address, raw string) string {
 	test.Helper()
 	var dialer net.Dialer
@@ -164,8 +155,7 @@ func sendRaw(test *testing.T, address, raw string) string {
 		return ""
 	}
 	statusLine, _ := bufio.NewReader(connection).ReadString('\n')
-	// Give the proxy time to forward anything it would forward after the
-	// first response (a second request on the same connection).
+	// Time for the proxy to forward a second request, if it would.
 	time.Sleep(200 * time.Millisecond)
 	fields := strings.Fields(statusLine)
 	if len(fields) < 2 {

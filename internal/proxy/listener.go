@@ -9,24 +9,17 @@ import (
 	"sync/atomic"
 )
 
-// ListenerLimits bounds the connections of a LimitListener.
 type ListenerLimits struct {
-	// Total is the number of connections open at the same time. Further
-	// ones wait in the kernel's queue until one closes.
+	// Further connections wait in the kernel's queue.
 	Total int
-	// PerSource is how many of them may come from one source address;
-	// zero means Total. A connection beyond it is reset at once, so that
-	// one client cannot take every slot without ever sending a token.
+	// Zero means Total. A connection beyond it is reset at once.
 	PerSource int
 	// Refused is called for every connection reset because of PerSource.
 	Refused func(source netip.Addr)
 }
 
-// LimitListener accepts a bounded number of connections at a time, like
-// netutil.LimitListener, and of those a bounded number per source
-// address. Its connections expose the plain connection via NetConn, so a
-// CONNECT tunnel can half-close it and the kernel can splice; netutil's
-// wrapper hides both.
+// LimitListener is netutil.LimitListener with a limit per source address and
+// NetConn, so a tunnel can half-close the plain connection.
 type LimitListener struct {
 	net.Listener
 	limits    ListenerLimits
@@ -38,7 +31,6 @@ type LimitListener struct {
 	sources   map[netip.Addr]int // open connections by source address
 }
 
-// NewLimitListener wraps listener.
 func NewLimitListener(listener net.Listener, limits ListenerLimits) *LimitListener {
 	limits.Total = max(limits.Total, 1)
 	if limits.PerSource < 1 || limits.PerSource > limits.Total {
@@ -64,8 +56,7 @@ func (listener *LimitListener) Accept() (net.Conn, error) {
 		}
 		source := sourceOf(connection.RemoteAddr())
 		if !listener.admit(source) {
-			// Reset instead of a normal close: nothing lingers in the
-			// kernel for a client that keeps trying.
+			// Reset: nothing lingers in the kernel for a client that keeps trying.
 			if socket, isSocket := connection.(*net.TCPConn); isSocket {
 				_ = socket.SetLinger(0)
 			}
@@ -85,8 +76,6 @@ func (listener *LimitListener) Accept() (net.Conn, error) {
 	}
 }
 
-// admit counts one more connection from source, unless the source has its
-// share already.
 func (listener *LimitListener) admit(source netip.Addr) bool {
 	listener.mutex.Lock()
 	defer listener.mutex.Unlock()
@@ -97,8 +86,7 @@ func (listener *LimitListener) admit(source netip.Addr) bool {
 	return true
 }
 
-// leave ends one connection of source. Sources without a connection are
-// forgotten, so the map never holds more entries than connections.
+// leave forgets sources without a connection: the map stays bounded.
 func (listener *LimitListener) leave(source netip.Addr) {
 	listener.mutex.Lock()
 	defer listener.mutex.Unlock()
@@ -109,7 +97,6 @@ func (listener *LimitListener) leave(source netip.Addr) {
 	listener.sources[source]--
 }
 
-// Open returns the number of open connections.
 func (listener *LimitListener) Open() int64 { return listener.open.Load() }
 
 func (listener *LimitListener) Close() error {
@@ -118,8 +105,7 @@ func (listener *LimitListener) Close() error {
 	return closeError
 }
 
-// sourceOf returns the IP address of a connection's peer, without the
-// port. Peers without one (not TCP) share the zero address.
+// sourceOf: peers without an IP address (not TCP) share the zero address.
 func sourceOf(remote net.Addr) netip.Addr {
 	if address, isSocketAddress := remote.(*net.TCPAddr); isSocketAddress {
 		return address.AddrPort().Addr().Unmap()
@@ -131,8 +117,7 @@ func sourceOf(remote net.Addr) netip.Addr {
 	return source
 }
 
-// SourceAddress returns the IP address in the RemoteAddr of a request
-// ("address:port"), IPv4 in its plain form.
+// SourceAddress returns the IP of "address:port", IPv4 in its plain form.
 func SourceAddress(remoteAddress string) (netip.Addr, bool) {
 	remote, parseError := netip.ParseAddrPort(remoteAddress)
 	if parseError != nil {

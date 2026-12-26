@@ -14,13 +14,11 @@ import (
 	"code.shadowhunt.de/open-source/secretkeeper/internal/target"
 )
 
-// fuzzSecretValue is what every secret of a fuzzed configuration holds; no
-// error and no warning may contain it.
+// fuzzSecretValue: no error and no warning may contain it.
 const fuzzSecretValue = "fuzz-secret-value-0123456789abcdef"
 
-// FuzzParse loads arbitrary documents. The loader must not panic, must not
-// name a secret value, and what it accepts must keep the promises the rest
-// of the proxy relies on.
+// FuzzParse: the loader must not panic or name a secret value, and what it
+// accepts must keep the promises the proxy relies on.
 func FuzzParse(fuzzTarget *testing.F) {
 	fuzzTarget.Add([]byte(header + sample))
 	if example, readError := os.ReadFile("../../config.example.yaml"); readError == nil {
@@ -88,7 +86,6 @@ func FuzzParse(fuzzTarget *testing.F) {
 	})
 }
 
-// checkFuzzedRule checks one rule of an accepted configuration.
 func checkFuzzedRule(test *testing.T, configuration *Config, rule *Rule) {
 	if len(rule.Agents) == 0 || len(rule.Targets) == 0 {
 		test.Fatalf("rule %s without agents or targets", rule.ID)
@@ -126,13 +123,11 @@ func checkFuzzedRule(test *testing.T, configuration *Config, rule *Rule) {
 		default:
 			test.Fatalf("rule %s: scheme %q", rule.ID, ruleTarget.Scheme)
 		}
-		// A target that is only good for WebSockets sits on a rule that
-		// allows them.
+		// A ws target sits on a rule that allows WebSockets.
 		if (ruleTarget.Scheme == "wss" || ruleTarget.Scheme == "ws") && !rule.WebSocket {
 			test.Fatalf("rule %s has the target %s and does not allow WebSockets", rule.ID, ruleTarget)
 		}
-		// A secret never goes out without TLS, and to every subdomain only
-		// when the rule says so.
+		// No secret without TLS, and to subdomains only if the rule says so.
 		if rule.UsesSecret() && plain {
 			test.Fatalf("rule %s sends a secret to %s", rule.ID, ruleTarget)
 		}
@@ -142,8 +137,7 @@ func checkFuzzedRule(test *testing.T, configuration *Config, rule *Rule) {
 		if ruleTarget.Host.Kind() != hostmatch.Exact {
 			continue
 		}
-		// A request for the target itself: matching and explaining agree,
-		// for every agent and for paths the rule may or may not grant.
+		// Matching and explaining agree, for every agent and path.
 		for _, agent := range configuration.Agents {
 			for _, method := range []string{"GET", "POST"} {
 				for _, path := range []string{"/", "/v1/x", "/org/repo.git/info/refs?service=git-upload-pack", "/org/repo.git/git-receive-pack"} {

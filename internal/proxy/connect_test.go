@@ -21,8 +21,7 @@ import (
 	"time"
 )
 
-// captureConnection records what a TLS client writes and ends its
-// handshake after the first message (reads return EOF).
+// captureConnection records what a TLS client writes; reads return EOF.
 type captureConnection struct {
 	written bytes.Buffer
 }
@@ -38,8 +37,7 @@ func (connection *captureConnection) SetDeadline(time.Time) error      { return 
 func (connection *captureConnection) SetReadDeadline(time.Time) error  { return nil }
 func (connection *captureConnection) SetWriteDeadline(time.Time) error { return nil }
 
-// clientHelloBytes returns the ClientHello the Go TLS client sends with
-// configuration.
+// clientHelloBytes returns the ClientHello the Go TLS client sends.
 func clientHelloBytes(test *testing.T, configuration *tls.Config) []byte {
 	test.Helper()
 	connection := &captureConnection{}
@@ -50,9 +48,7 @@ func clientHelloBytes(test *testing.T, configuration *tls.Config) []byte {
 	return connection.written.Bytes()
 }
 
-// echConfigList builds an ECHConfigList (draft-ietf-tls-esni) with one
-// X25519 / HKDF-SHA256 / AES-128-GCM configuration and publicName as the
-// name of the outer ClientHello.
+// echConfigList builds an ECHConfigList with publicName as the outer name.
 func echConfigList(test *testing.T, publicName string) []byte {
 	test.Helper()
 	privateKey, keyError := ecdh.X25519().GenerateKey(rand.Reader)
@@ -163,8 +159,7 @@ func TestReadClientHello(test *testing.T) {
 			}},
 		{name: "handshake larger than the limit", host: "api.example.com", reason: reasonNotTLS,
 			data: func(*testing.T) []byte {
-				// A ClientHello header claiming 65535 bytes, sent in
-				// full records: more than maxClientHello in total.
+				// 65535 bytes claimed, in full records: more than maxClientHello.
 				message := append([]byte{1, 0x00, 0xff, 0xff}, bytes.Repeat([]byte{0}, 0xffff)...)
 				var records []byte
 				for len(message) > 0 {
@@ -277,8 +272,7 @@ func openTunnel(test *testing.T, testHarness *harness, connectTarget string) (ne
 	return connection, reader, response.StatusCode
 }
 
-// testHostAddresses gives the test host name tunnel.test (a reserved TLD
-// that never resolves) the loopback address: the tests need no DNS.
+// tunnel.test (a reserved TLD) gets the loopback address: no DNS needed.
 var testHostAddresses = map[string]netip.Addr{"tunnel.test": netip.MustParseAddr("127.0.0.1")}
 
 func egressHarness(test *testing.T, port string, timeout time.Duration) *harness {
@@ -360,8 +354,7 @@ func TestTunnelClientHello(test *testing.T) {
 				}
 				return
 			}
-			// Refused: the proxy closes the tunnel, the upstream gets
-			// nothing.
+			// Refused: the proxy closes the tunnel, the upstream gets nothing.
 			_ = connection.SetReadDeadline(time.Now().Add(5 * time.Second))
 			if _, readError := io.Copy(io.Discard, reader); readError != nil {
 				test.Fatalf("tunnel not closed: %v", readError)
@@ -384,8 +377,7 @@ func TestTunnelClientHello(test *testing.T) {
 	}
 }
 
-// TestTunnelEndToEnd runs a real TLS connection with SNI through the
-// tunnel.
+// TestTunnelEndToEnd runs a real TLS connection with SNI through the tunnel.
 func TestTunnelEndToEnd(test *testing.T) {
 	upstream, _ := tlsUpstream(test, http.HandlerFunc(func(responseWriter http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(responseWriter, "through the tunnel")
@@ -396,8 +388,7 @@ func TestTunnelEndToEnd(test *testing.T) {
 	if status != http.StatusOK || reader.Buffered() != 0 {
 		test.Fatalf("CONNECT status %d", status)
 	}
-	// The test certificate does not name tunnel.test; the check here is
-	// that the handshake and the request pass the tunnel.
+	// The certificate does not name tunnel.test: only the handshake passing counts.
 	client := tls.Client(connection, &tls.Config{ServerName: "tunnel.test", InsecureSkipVerify: true, MinVersion: tls.VersionTLS12})
 	request, _ := http.NewRequestWithContext(test.Context(), http.MethodGet, "https://tunnel.test:"+port+"/", nil)
 	if writeError := request.Write(client); writeError != nil {
@@ -446,9 +437,7 @@ func TestConnectTargetValidation(test *testing.T) {
 	}
 }
 
-// TestTunnelHalfClose: the upstream finishes first, the client keeps
-// sending. The proxy must pass the upstream's FIN on and keep the client's
-// direction open (it needs CloseWrite on the plain connection).
+// The upstream finishes first: its FIN goes on, the client's direction stays open.
 func TestTunnelHalfClose(test *testing.T) {
 	listener, listenError := (&net.ListenConfig{}).Listen(test.Context(), "tcp", "127.0.0.1:0")
 	if listenError != nil {
@@ -513,8 +502,7 @@ func TestTunnelDialFailureIsLogged(test *testing.T) {
 	}
 }
 
-// Shutdown closes open tunnels and waits until their access line is
-// written.
+// Shutdown closes open tunnels and waits for their access line.
 func TestShutdownClosesTunnels(test *testing.T) {
 	upstream := newRecordingUpstream(test)
 	testHarness := egressHarness(test, upstream.port(), 0)
@@ -523,8 +511,7 @@ func TestShutdownClosesTunnels(test *testing.T) {
 		test.Fatalf("status %d", status)
 	}
 	_, _ = connection.Write(clientHelloBytes(test, &tls.Config{ServerName: "tunnel.test", MinVersion: tls.VersionTLS12}))
-	// The recording upstream keeps bytes only at EOF; wait until the
-	// tunnel counts as open instead.
+	// The upstream records at EOF only; wait until the tunnel counts as open.
 	waitFor(test, func() bool { return testHarness.server.metrics.Tunnels.Load() == 1 })
 	shutdownContext, cancel := context.WithTimeout(test.Context(), 5*time.Second)
 	defer cancel()
@@ -557,8 +544,7 @@ func TestTunnelIdleTimeout(test *testing.T) {
 				defer func() { _ = connection.Close() }()
 				buffer := make([]byte, 4096)
 				_, _ = connection.Read(buffer) // the ClientHello
-				// "busy": a download that lasts longer than the idle
-				// timeout, in one direction only.
+				// "busy": a download longer than the idle timeout, in one direction.
 				if _, writeError := io.WriteString(connection, "start"); writeError != nil {
 					return
 				}
@@ -592,8 +578,7 @@ func TestTunnelIdleTimeout(test *testing.T) {
 	}
 	_ = connection.Close()
 
-	// Idle: the client sends the hello and then nothing, the upstream
-	// answers once and waits for the client. The proxy closes it.
+	// Idle: hello from the client, one answer from the upstream, then silence.
 	idleUpstream, idleListenError := (&net.ListenConfig{}).Listen(test.Context(), "tcp", "127.0.0.1:0")
 	if idleListenError != nil {
 		test.Fatal(idleListenError)

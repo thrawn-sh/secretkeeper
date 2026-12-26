@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package hostmatch normalizes host names and matches them against
-// patterns with a leading wildcard label ("*." = one label, "**." = one or
-// more labels). Matching is label by label, never by substring.
+// Package hostmatch normalizes host names and matches them label by label:
+// "*." is one label, "**." one or more.
 package hostmatch
 
 import (
@@ -14,7 +13,6 @@ import (
 	"golang.org/x/net/publicsuffix"
 )
 
-// Kind is the kind of a pattern, ordered by specificity.
 type Kind int
 
 // Pattern kinds; a higher value is more specific.
@@ -32,7 +30,6 @@ var profile = idna.New(
 	idna.StrictDomainName(true),
 )
 
-// Errors of Normalize and Parse.
 var (
 	ErrorEmpty            = errors.New("empty host")
 	ErrorInvalid          = errors.New("invalid host name")
@@ -43,10 +40,8 @@ var (
 	ErrorWildcardIP       = errors.New("wildcard with an IP address")
 )
 
-// Normalize returns the canonical form of a host: lower case, punycode,
-// no trailing dot; IPv6 literals in brackets, IPv4 in dotted-quad form.
-// Numeric forms other than canonical IPv4 ("127.1", "0x7f.0.0.1") are
-// rejected, because resolvers interpret them inconsistently.
+// Normalize returns lower case, punycode, no trailing dot, IPv6 in brackets.
+// "127.1" and "0x7f.0.0.1" are refused: resolvers read them differently.
 func Normalize(host string) (string, error) {
 	if host == "" {
 		return "", ErrorEmpty
@@ -97,9 +92,7 @@ func Normalize(host string) (string, error) {
 	return ascii, nil
 }
 
-// NormalizeHostname is Normalize for a host as the standard library hands
-// it out (net.SplitHostPort, url.URL.Hostname): an IPv6 literal comes
-// without its brackets there.
+// NormalizeHostname also takes IPv6 without brackets, as net and url return it.
 func NormalizeHostname(host string) (string, error) {
 	if strings.Contains(host, ":") {
 		host = "[" + host + "]"
@@ -122,13 +115,11 @@ func IsIP(host string) bool {
 	return parseError == nil
 }
 
-// Pattern is a parsed host pattern.
 type Pattern struct {
 	kind   Kind
 	domain string // the host (Exact) or the fixed part after the wildcard
 }
 
-// Parse parses and normalizes a pattern.
 func Parse(text string) (Pattern, error) {
 	var kind Kind
 	rest := text
@@ -160,13 +151,11 @@ func Parse(text string) (Pattern, error) {
 	return Pattern{kind: kind, domain: domain}, nil
 }
 
-// Kind returns the pattern kind.
 func (pattern Pattern) Kind() Kind { return pattern.kind }
 
 // Labels returns the number of fixed labels, the second specificity key.
 func (pattern Pattern) Labels() int { return strings.Count(pattern.domain, ".") + 1 }
 
-// String returns the canonical pattern text.
 func (pattern Pattern) String() string {
 	switch pattern.kind {
 	case One:
@@ -178,7 +167,7 @@ func (pattern Pattern) String() string {
 	}
 }
 
-// Match reports whether the normalized host matches the pattern.
+// Match expects a normalized host.
 func (pattern Pattern) Match(host string) bool {
 	if pattern.kind == Exact {
 		return host == pattern.domain
@@ -193,8 +182,7 @@ func (pattern Pattern) Match(host string) bool {
 	return true
 }
 
-// Less orders patterns by specificity: it reports whether pattern is less
-// specific than other.
+// Less reports whether pattern is less specific than other.
 func (pattern Pattern) Less(other Pattern) bool {
 	if pattern.kind != other.kind {
 		return pattern.kind < other.kind
@@ -203,8 +191,6 @@ func (pattern Pattern) Less(other Pattern) bool {
 }
 
 // Covers reports whether pattern matches every host that other matches.
-// Patterns only match at label boundaries, so two patterns that share a
-// host always stand in this relation one way or the other.
 func (pattern Pattern) Covers(other Pattern) bool {
 	if other.kind == Exact {
 		return pattern.Match(other.domain)
@@ -219,7 +205,6 @@ func (pattern Pattern) Covers(other Pattern) bool {
 	}
 }
 
-// isLetterDigitHyphenOrDot reports letters, digits, hyphen and dot.
 func isLetterDigitHyphenOrDot(character rune) bool {
 	return character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z' ||
 		character >= '0' && character <= '9' || character == '-' || character == '.'

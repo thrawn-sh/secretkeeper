@@ -1,41 +1,29 @@
 # yaml-language-server: $schema=./schema.json
 #
-# secretkeeper example configuration.
-#
-# Secrets: default deny, always. A request only gets a secret through a rule below.
-# Values never appear in this file, only paths to secret files.
-# A secret shorter than 20 bytes is refused; a service that has to use one says so with
-# allow_short_secret: true (README, "Secret files").
-#
-# Quote patterns starting with "*" and placeholders like "<org>": unquoted, "*..." would be
-# a YAML alias, which the loader rejects.
+# secretkeeper example configuration. Default deny: a request only gets a secret through a
+# rule below. Secrets are paths to files, never values; one shorter than 20 bytes needs
+# allow_short_secret: true (README, "Secrets").
+# Quote patterns that start with "*" and placeholders like "<org>": unquoted, "*…" is a YAML
+# alias, which the loader rejects.
 
 version: 1
 
 listen:
   proxy: 0.0.0.0:8080
   health: 0.0.0.0:9090
-  # /metrics answers loopback only; other clients (Prometheus) send this token as Bearer.
-  # metrics_token_sha256: "<sha256 of the metrics token, secretkeeper token>"
-  # Connections on the proxy port: every open request, stream, tunnel and idle keep-alive
-  # connection is one. One source address may hold a quarter unless set here.
-  # max_connections: 1024
-  # max_connections_per_source: 256
-  # Seconds that open requests get to finish when the proxy stops (it has no reload: every
-  # configuration change is a restart). The container needs at least as long to stop.
-  # shutdown_seconds: 10
-  # Seconds an upstream may be silent, before its response header and in the middle of a
-  # body, and seconds a tunnel or WebSocket may be without traffic. Both hold a slot of
-  # their agent (max_concurrent_requests) until then.
-  # response_idle_seconds: 900
-  # tunnel_idle_seconds: 300
+  # metrics_token_sha256: "<sha256 of the metrics token, secretkeeper token>"   # /metrics beyond loopback
+  # max_connections: 1024               # open requests, streams, tunnels, idle connections
+  # max_connections_per_source: 256     # default: a quarter
+  # shutdown_seconds: 10                # for open requests at a stop; the container needs as long
+  # response_idle_seconds: 900          # an upstream may be silent this long
+  # tunnel_idle_seconds: 300            # a tunnel or WebSocket without traffic
 
 log:
   level: info                     # error | warn | info | debug (access/security stay on)
   format: json                    # json | text
 
-# One agent per zone: agents that must not act for each other. Each zone has a network of its
-# own (deploy/compose.example.yaml), and sources binds the token to the address there.
+# One agent per zone (agents that must not act for each other), each in a network of its own
+# (deploy/compose.example.yaml); sources binds the token to its address there.
 agents:
   personal:
     token_sha256: "<sha256 of the agent token>"
@@ -48,17 +36,12 @@ agents:
     max_concurrent_requests: 16
     max_requests_per_minute: 300
 
-# Pass-through WITHOUT secrets (CONNECT) for tools that use HTTPS_PROXY, mainly package
-# managers (README, "Package managers"). Off by default: without an egress block every
-# CONNECT is refused. A tunnel stays TLS end to end, so only host and port are visible and
-# checked: no paths, no URLs in the log, data can leave to any allowed host. allow is for
-# every agent; what one agent needs goes under agents.<name>.allow. Always denied,
-# whatever the lists say: private addresses and hosts that have a service rule below (the
-# GitHub hosts here, for example); loading warns about such entries.
-# To use it: uncomment the block, then delete every ecosystem your projects do not need.
-# A host still missing (a redirect target) shows up as security.egress_denied in the log.
+# CONNECT tunnels WITHOUT secrets for tools that use HTTPS_PROXY (README, "Package managers").
+# Off unless uncommented. Only host and port are checked: data can leave to any allowed host.
+# Always denied: private addresses and hosts with a service rule below (the GitHub hosts).
+# Delete the ecosystems you do not need; a missing host shows up as security.egress_denied.
 #egress:
-#  default: deny                   # deny | allow (allow is an open door and warns at load)
+#  default: deny                   # deny | allow (allow warns at load)
 #  allow:
 #    # JavaScript: npm, pnpm, yarn
 #    - registry.npmjs.org
@@ -92,21 +75,17 @@ agents:
 #    - pkg.go.dev
 #    - developer.mozilla.org
 #  deny: []                        # only used with default: allow
-#  agents:                         # lists for one agent only, in addition to the ones above
+#  agents:                         # for one agent, in addition to the lists above
 #    work:
 #      allow:
 #        - artifacts.example.com
 
-# Each service is one self-contained block: target, secret, injection, rules.
-# Rules inherit agents, target(s), inject, private_cidrs, rewrite_responses, log_path,
-# broad_secret, allow_encoded_slash, forward_credentials, websocket from their service and
-# may override any of them.
-# paths: trailing "/" = prefix, "*" = exactly one path segment; "*" never matches a segment
-# with %2F unless allow_encoded_slash: true (GitLab /projects/group%2Fproject).
-# A rule that injects a secret forwards that credential only: Authorization, Cookie and other
-# token or key headers and query parameters of the client are dropped, and so is Set-Cookie
-# in the response. Exceptions per rule: forward_credentials: [Cookie, Set-Cookie, "?key"]
-# (README, "Credentials of the client").
+# One block per service: target, secret, injection, rules. Rules inherit agents, target(s),
+# inject and the other shared fields from their service and may override them.
+# paths: trailing "/" = prefix, "*" = one segment (a segment with %2F only with
+# allow_encoded_slash: true).
+# A rule that injects a secret drops the client's own credentials and Set-Cookie; exceptions:
+# forward_credentials: [Cookie, Set-Cookie, "?key"] (README, "Credentials of the client").
 services:
 
   # ── LLM APIs (simple form: the service itself is the only rule) ──────────
@@ -144,8 +123,7 @@ services:
       - name: models
         methods: [GET]
         paths: [/v1/models]
-      # A WebSocket only opens on a rule that says so: after the upgrade nothing is
-      # scanned for secrets. The built-in OpenAI provider of Codex CLI tries one here.
+      # Codex CLI's built-in OpenAI provider tries a WebSocket here (not scanned for secrets).
       # - name: responses-socket
       #   websocket: true
       #   methods: [GET]
@@ -162,11 +140,9 @@ services:
     paths: ["/v1beta/models/*"]   # models/<model>:generateContent is one segment
 
   # ── Forges ───────────────────────────────────────────────────────────────
-  # Reads are listed like writes. A rule for a whole API ("GET /api/v1/", "GET /") reads
-  # whatever the token can read, and a forge hands out more than code there: the files and
-  # archives of every repository (git.repos limits nothing then), CI variables and job logs,
-  # webhook settings, the secrets its secret scanner found. So give the agent a token with
-  # the least rights, and list the paths it needs (README, "Around the proxy").
+  # List reads like writes: "GET /api/v1/" reads whatever the token can read (the files of
+  # every repository, CI variables, job logs, found secrets). Use a token with the least
+  # rights (README, "Around the proxy").
 
   # ── Self-hosted Gitea on an internal address ─────────────────────────────
   - name: gitea
@@ -203,9 +179,7 @@ services:
           repos: [example-org/*]
           fetch: true
           push_refs: [refs/heads/agent/*]
-          # git push -o … is refused unless listed here ("*" at the end: any rest).
-          # Forges act on push options (merge requests, CI variables, visibility).
-          # push_options: ["topic=*"]
+          # push_options: ["topic=*"]   # git push -o is refused unless listed; forges act on it
 
   # ── GitHub ───────────────────────────────────────────────────────────────
   - name: github
@@ -264,9 +238,8 @@ services:
     target: https://gitlab.com:443
     secret: /run/secrets/gitlab
     rules:
-      # The API names a project by number or by its path with an encoded slash, so "*"
-      # stands for any project the token can read: limit that with the token (a project or
-      # group access token). One project alone: /api/v4/projects/example-group%2Ftool/issues.
+      # "*" is any project the token can read (by number or encoded path): limit it with the
+      # token. One project alone: /api/v4/projects/example-group%2Ftool/issues.
       - name: api-read
         inject:
           - header: PRIVATE-TOKEN
@@ -328,9 +301,7 @@ services:
         methods: [GET]
         paths: [/.fs/]
 
-      # On one host a narrower rule adds to a broader one. So it lists everything that
-      # holds below its path, reading too; secretkeeper check warns about what a broader
-      # rule still allows there otherwise.
+      # A narrower rule adds to a broader one, so it lists GET too; otherwise check warns.
       - name: own-folder
         methods: [GET, PUT]
         paths: [/.fs/Agent/]

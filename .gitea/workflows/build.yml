@@ -15,8 +15,7 @@ jobs:
     env:
       # never switch to a downloaded toolchain silently (as build-binary.sh)
       GOTOOLCHAIN: local
-      # gcc is installed for the race test; everything else stays without
-      # cgo, as the release binary (pure Go resolver, static build)
+      # only the race test uses cgo; the release binary is static
       CGO_ENABLED: "0"
     steps:
       - name: Checkout
@@ -31,8 +30,7 @@ jobs:
       - name: Install system packages
         run: |
           apt-get update
-          # gcc and libc6-dev only for the race test (cgo); the release
-          # binary is built with CGO_ENABLED=0
+          # gcc and libc6-dev only for the race test
           apt-get install -y --no-install-recommends ca-certificates git gcc libc6-dev
           # the checkout belongs to another user (checkout action container)
           git config --global --add safe.directory "${GITHUB_WORKSPACE}"
@@ -61,17 +59,14 @@ jobs:
       - name: Race test
         run: CGO_ENABLED=1 mise exec -- go test -race ./...
 
-      # the tests above run the seeds of the fuzz targets; this tries new
-      # inputs for ten seconds per target
+      # new inputs for ten seconds per target; the tests run the seeds
       - name: Fuzz
         run: mise exec -- sh scripts/fuzz.sh
 
       - name: Vulnerability check
         run: mise exec -- govulncheck ./...
 
-      # ratios within one run (bench/README.md), so the speed of the runner
-      # does not matter, and one time with a wide bound: at most 5 ms added
-      # to a small request
+      # ratios within one run and one time with a wide bound (bench/README.md)
       - name: Benchmark limits
         run: mise exec -- sh scripts/check-bench.sh
 

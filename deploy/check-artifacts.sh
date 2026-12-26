@@ -1,14 +1,12 @@
 #!/bin/sh
-# Checks container images for personal data before they are published or
-# deployed: version control files (.git) and identifying strings of the
-# person building them (Git user name and e-mail, home directory, login
-# name, host name) in the image files, metadata and build history.
+# Checks images for personal data: .git files and identifying strings (Git
+# user name and e-mail, home directory, login and host name) in the files,
+# metadata and build history.
 #
 #   deploy/check-artifacts.sh [IMAGE...]   (default: localhost/secretkeeper:dev)
 #
-# Extra search strings can be given one per line in the file named by
-# CHECK_PATTERNS. The search strings are read locally and never leave this
-# machine. Exit status 1 if anything was found.
+# CHECK_PATTERNS names a file with extra search strings, one per line.
+# Exit status 1 if anything was found.
 set -eu
 cd "$(dirname "$0")/.."
 if [ $# -eq 0 ]; then
@@ -23,8 +21,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# Search strings: only those of at least 4 characters (shorter ones match
-# everywhere).
+# Only strings of at least 4 characters: shorter ones match everywhere.
 patterns="$work_directory/patterns"
 {
   git config user.name || true
@@ -52,8 +49,7 @@ for image in "$@"; do
   rm -rf "$root"
   mkdir -p "$root"
   container=$(podman create "$image")
-  # Device nodes and ownership cannot be restored without privileges;
-  # the file contents are what matters here.
+  # Device nodes and ownership need privileges; only the contents matter here.
   podman export "$container" | tar -x -C "$root" --no-same-owner --no-same-permissions 2>/dev/null || true
   podman rm -f "$container" >/dev/null
   container=""
@@ -70,9 +66,7 @@ for image in "$@"; do
     echo "$matches" | sed 's/^/     /'
     problem=1
   fi
-  # Metadata that travels with the image (author, comment, environment,
-  # labels, entrypoint, working directory, user, annotations) and the
-  # build history.
+  # Metadata that travels with the image, and the build history.
   if {
     podman image inspect --format '{{.Author}} {{.Comment}} {{json .Config}} {{json .Annotations}}' "$image"
     podman history --no-trunc --format '{{.CreatedBy}} {{.Comment}}' "$image"

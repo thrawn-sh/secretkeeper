@@ -99,8 +99,7 @@ func TestReadCommands(test *testing.T) {
 	}
 }
 
-// Push options follow the commands when the client announces them; the
-// pack data after them is not touched.
+// Push options follow the commands when announced; the pack data stays untouched.
 func TestReadPushOptions(test *testing.T) {
 	command := zeroObjectID + " " + objectIDA + " refs/heads/agent/x"
 	body := packetLine(command+"\x00report-status-v2 side-band-64k push-options agent=git/2.47.0\n") + "0000" +
@@ -143,8 +142,7 @@ func TestReadPushOptions(test *testing.T) {
 	}
 }
 
-// A shallow clone sends its shallow lines before the first command, which
-// then carries the capabilities.
+// A shallow clone sends shallow lines before the first command.
 func TestReadCommandsFromShallowClone(test *testing.T) {
 	body := packetLine("shallow "+objectIDB+"\n") +
 		packetLine(zeroObjectID+" "+objectIDA+" refs/heads/agent/x\x00report-status push-options\n") + "0000" +
@@ -207,9 +205,8 @@ func TestValidReference(test *testing.T) {
 	}
 }
 
-// Whatever the body, ReadCommands either refuses it or returns exactly what
-// it read: the consumed bytes are the start of the body and read the same
-// when parsed again, and nothing it returns holds a byte git would cut at.
+// ReadCommands refuses the body or returns exactly what it read, without a byte
+// git would cut at.
 func FuzzReadCommands(fuzzTarget *testing.F) {
 	command := zeroObjectID + " " + objectIDA + " refs/heads/agent/x"
 	fuzzTarget.Add([]byte(packetLine(command+"\x00report-status\n") + "0000PACK"))

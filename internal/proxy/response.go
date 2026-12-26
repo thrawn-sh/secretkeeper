@@ -32,20 +32,16 @@ var errorUnsupportedEncoding = errors.New("unsupported content encoding")
 // errorLogUnavailable ends a request whose audit line could not be written.
 var errorLogUnavailable = errors.New("log unavailable")
 
-// modifyResponse rewrites redirect headers into proxy form and masks
-// secret values in headers and text bodies.
+// modifyResponse rewrites redirects into proxy form and masks secrets.
 func (server *Server) modifyResponse(response *http.Response, state *configurationState, runtime *ruleRuntime, rule *config.Rule, details *requestDetails) error {
-	// ReverseProxy adds these headers to the writer's, where ServeHTTP
-	// set the request id; an upstream value would be a second one. It
-	// clears the writer's headers after a 1xx, so the id is set again.
+	// An upstream value would be a second id; a 1xx clears the writer's, so set again.
 	response.Header.Del(RequestIDHeader)
 	details.responseRecorder.Header().Set(RequestIDHeader, details.requestID)
 	if response.StatusCode == http.StatusSwitchingProtocols {
 		if details.responseRecorder.status == 0 {
 			details.responseRecorder.status = http.StatusSwitchingProtocols // ReverseProxy writes the 101 on the hijacked connection
 		}
-		// Like a tunnel, a WebSocket is recorded while it is open; its
-		// access line follows when it closes.
+		// As for a tunnel: recorded while open, the access line follows at the close.
 		if server.logger.Log(logging.Access, slog.LevelInfo, "access.websocket_opened", "WebSocket open", details.attributes()...) != nil {
 			return errorLogUnavailable
 		}
@@ -75,9 +71,7 @@ func (server *Server) modifyResponse(response *http.Response, state *configurati
 	if response.StatusCode == http.StatusSwitchingProtocols {
 		return nil // the body is the upgraded connection; frames are not masked
 	}
-	// Trailers arrive after the body; the transport fills (or creates)
-	// response.Trailer at the end of the body, so they are masked there,
-	// for every content type.
+	// The transport fills response.Trailer at the end of the body: masked there.
 	response.Body = &trailerRedactingBody{source: response.Body, finish: func() {
 		server.reportDroppedCookies(details, runtime.credentials.dropSetCookie(response.Trailer))
 		server.redactHeaders(response.Trailer, runtime.redaction, details)
@@ -105,11 +99,8 @@ func (server *Server) modifyResponse(response *http.Response, state *configurati
 // errorUpstreamIdle is the cause of a request that idleBody ended.
 var errorUpstreamIdle = errors.New("upstream idle")
 
-// idleBody ends a response whose upstream stays silent in the middle of
-// the body. Streams have no total timeout, so without it a stalled
-// upstream holds a slot of the agent and a connection for as long as the
-// client waits. Every byte re-arms the timer; when it fires, the upstream
-// request is cancelled, which ends the blocked read.
+// idleBody cancels the upstream request when the body stays silent: streams
+// have no total timeout.
 type idleBody struct {
 	source  io.ReadCloser
 	timeout time.Duration
@@ -150,8 +141,7 @@ func (body *idleBody) stop() {
 	body.timer.Stop()
 }
 
-// trailerRedactingBody calls finish once, at the end of the body or on
-// Close, whichever comes first.
+// trailerRedactingBody calls finish once, at the end of the body or on Close.
 type trailerRedactingBody struct {
 	source   io.ReadCloser
 	finish   func()
@@ -189,10 +179,7 @@ func (body *gzipBody) Close() error {
 	return body.source.Close()
 }
 
-// decodeBody unpacks a gzip body: the proxy asked for gzip, the agent
-// may not understand it. A scanned body with another encoding is refused,
-// it cannot be checked; an unscanned one passes as it is. An empty body
-// with a gzip header (redirects) stays empty.
+// decodeBody unpacks gzip; a scanned body with another encoding is refused.
 func decodeBody(response *http.Response, scan bool) error {
 	contentEncodings := response.Header.Values("Content-Encoding")
 	if len(contentEncodings) == 0 {
@@ -224,8 +211,7 @@ func decodeBody(response *http.Response, scan bool) error {
 	return nil
 }
 
-// scanned reports whether a body is scanned for secrets: everything but
-// known binary types. A missing, repeated or unparsable type is scanned.
+// scanned: everything but known binary types, also a missing or repeated type.
 func scanned(contentTypes []string) bool {
 	if len(contentTypes) != 1 {
 		return true
@@ -233,9 +219,7 @@ func scanned(contentTypes []string) bool {
 	return !binaryType(contentTypes[0])
 }
 
-// binaryType lists the types that are not scanned: git packs, media,
-// archives. Their size makes scanning costly and a secret in them is
-// unlikely; octet-stream and every text type are scanned.
+// binaryType: git packs, media, archives. octet-stream is scanned.
 func binaryType(contentType string) bool {
 	mediaType, _, parseError := mime.ParseMediaType(contentType)
 	if parseError != nil {
@@ -260,8 +244,7 @@ func binaryType(contentType string) bool {
 	return false
 }
 
-// redactHeaders drops headers whose name contains a secret and masks
-// values.
+// redactHeaders drops headers whose name contains a secret and masks values.
 func (server *Server) redactHeaders(header http.Header, set *redact.Set, details *requestDetails) {
 	var names []string
 	for name := range header {
@@ -295,8 +278,8 @@ func (server *Server) reportRedacted(details *requestDetails, location string, c
 	}
 }
 
-// rewriteURL turns an upstream URL into proxy form when one of the agent's
-// rules reaches its target, and removes injected query parameters.
+// rewriteURL returns the proxy form of a URL the agent's rules reach, without
+// injected query parameters.
 func (server *Server) rewriteURL(raw string, state *configurationState, runtime *ruleRuntime, rule *config.Rule, details *requestDetails) string {
 	parsed, parseError := url.Parse(raw)
 	if parseError != nil {
@@ -383,8 +366,7 @@ func rewriteLinks(value string, rewrite func(string) string) string {
 	return builder.String()
 }
 
-// upstreamError reduces an upstream error to a type and code; its Error()
-// text is never logged (it may contain URLs with injected secrets).
+// upstreamError logs a type and code only: Error() may contain injected secrets.
 func (server *Server) upstreamError(responseWriter http.ResponseWriter, details *requestDetails, failure error) {
 	var ssrfError *SSRFError
 	if errors.As(failure, &ssrfError) {
@@ -417,8 +399,7 @@ func (server *Server) upstreamError(responseWriter http.ResponseWriter, details 
 	case errors.As(failure, &alert):
 		event, reason = "upstream.tls_failed", "alert_"+strings.ReplaceAll(alert.Error(), " ", "_")
 	case errors.As(failure, &operationError) && operationError.Op == "remote error":
-		// A TLS alert from the upstream over TCP: crypto/tls wraps its
-		// unexported alert type this way (tls.AlertError is QUIC only).
+		// crypto/tls wraps its unexported alert type this way (AlertError is QUIC only).
 		event, reason = "upstream.tls_failed", "alert_"+strings.ReplaceAll(strings.TrimPrefix(operationError.Err.Error(), "tls: "), " ", "_")
 	case errors.As(failure, &recordHeaderError):
 		event, reason = "upstream.tls_failed", "not_tls"

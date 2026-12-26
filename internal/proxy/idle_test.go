@@ -11,8 +11,7 @@ import (
 	"time"
 )
 
-// A stream has no total timeout, but an upstream that stays silent in the
-// middle of a body is cut off: it holds a slot of the agent.
+// A stream has no total timeout, but a silent upstream is cut off.
 func TestResponseIdleTimeout(test *testing.T) {
 	cancelled := make(chan struct{}, 1)
 	router := http.NewServeMux()
@@ -52,8 +51,7 @@ func TestResponseIdleTimeout(test *testing.T) {
 	if line, _ := reader.ReadString('\n'); line != "first\n" {
 		test.Fatalf("first line %q", line)
 	}
-	// The rest never comes: the proxy cuts the response instead of ending
-	// it, so the client does not take it for complete.
+	// Cut, not ended: the client must not take the response for complete.
 	if rest, readError := io.ReadAll(reader); readError == nil {
 		test.Errorf("the stalled response ended cleanly with %q", rest)
 	}
@@ -75,8 +73,7 @@ func TestResponseIdleTimeout(test *testing.T) {
 	waitFor(test, func() bool { return testHarness.server.limiter.active["a"].Load() == 0 })
 }
 
-// The same setting bounds how long an upstream may take for its response
-// header: silence is silence, before the header or in the middle of a body.
+// The same setting bounds the wait for the response header.
 func TestResponseHeaderTimeout(test *testing.T) {
 	upstream, roots := tlsUpstream(test, http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
 		<-request.Context().Done()
@@ -95,8 +92,7 @@ func TestResponseHeaderTimeout(test *testing.T) {
 	}
 }
 
-// A WebSocket without traffic in either direction is closed like a tunnel;
-// one busy direction keeps it open.
+// A WebSocket idle in both directions is closed; one busy direction keeps it open.
 func TestWebSocketIdleTimeout(test *testing.T) {
 	upstream, roots := tlsUpstream(test, http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
 		connection, _, hijackError := http.NewResponseController(responseWriter).Hijack()
@@ -117,8 +113,7 @@ func TestWebSocketIdleTimeout(test *testing.T) {
 	testHarness := newHarness(test, basicService(upstreamPort(upstream), "    websocket: true"), harnessOptions{roots: roots, tunnelIdleTimeout: 200 * time.Millisecond})
 	base := "/wss/127.0.0.1/" + upstreamPort(upstream) + "/v1/"
 
-	// The agent sends nothing for longer than the timeout, the upstream
-	// keeps sending: the WebSocket stays.
+	// Only the upstream keeps sending: the WebSocket stays.
 	busy, busyReader, status := upgrade(test, testHarness, base+"busy")
 	if status != http.StatusSwitchingProtocols {
 		test.Fatalf("status %d", status)

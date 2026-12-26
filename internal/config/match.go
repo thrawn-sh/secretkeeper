@@ -11,14 +11,12 @@ import (
 	"code.shadowhunt.de/open-source/secretkeeper/internal/target"
 )
 
-// Request is what a rule is matched against.
 type Request struct {
 	Agent  string
 	Method string
 	Target target.Target
 }
 
-// Match is the outcome of matching a request.
 type Match struct {
 	Rule         *Rule
 	Grant        *Grant // nil for git
@@ -26,31 +24,20 @@ type Match struct {
 	Prefix       string // the matched path or repo pattern, for log_path: prefix
 }
 
-// Deny reasons of Match.
 const (
 	DenyNoRule   = "no_rule"
 	DenyConflict = "rule_conflict"
-	// DenyShadowed: the host has rules of its own that do not allow the
-	// request; a less specific (wildcard) rule would have.
+	// A less specific rule would allow it, but the host has rules of its own.
 	DenyShadowed = "host_shadowed"
 )
 
 // hostSpecificity orders target matches: pattern kind, fixed labels.
 type hostSpecificity [2]int
 
-// Match finds the rule that allows the request, in two steps:
-//
-//  1. Host: among the agent's rules whose target matches (scheme, port,
-//     host), only the most specific host level counts: exact host before
-//     "*" before "**", then more fixed labels. A host with its own rules
-//     is decided by them alone; a wildcard rule never adds to them.
-//  2. Grant: among the rules of that level, the most specific path or
-//     repository pattern wins. Git smart-HTTP requests are only allowed by
-//     git grants.
-//
-// Without a grant at the chosen level the request is denied: DenyShadowed
-// if a less specific host level would have allowed it, else DenyNoRule. A
-// tie is denied (the loader rejects the configurations that could tie).
+// Match finds the rule that allows the request. Only the most specific host
+// level counts (exact, "*", "**", then fixed labels); there the most specific
+// path or repository pattern wins. Git requests need a git grant; a tie is
+// denied.
 func (configuration *Config) Match(request Request) (*Match, string) {
 	type candidate struct {
 		rule *Rule
@@ -151,9 +138,7 @@ func (rule *Rule) matchGit(operation gitproto.Operation, repository []string) (*
 	return &Match{Rule: rule, GitOperation: operation, Prefix: "/" + pattern.Text}, specificity, true
 }
 
-// allows reports whether the rule grants the operation at all: fetching
-// with fetch, pushing with push_refs (which refs is checked later, from
-// the body).
+// allows ignores which refs a push updates: that is checked from the body.
 func (git *Git) allows(operation gitproto.Operation) bool {
 	switch {
 	case operation.IsFetch():
@@ -164,9 +149,7 @@ func (git *Git) allows(operation gitproto.Operation) bool {
 	return false
 }
 
-// mostSpecific returns the element whose pattern matches the segments and
-// ranks highest, with its rank; nil when none matches. patternOf returns
-// the pattern of an element, or nil for an element that is not eligible.
+// mostSpecific returns the best match; patternOf returns nil to skip an element.
 func mostSpecific[Element any](elements []Element, segments []string, patternOf func(*Element) *PathPattern) (*Element, pathSpecificity) {
 	var best *Element
 	var bestSpecificity pathSpecificity
@@ -186,7 +169,6 @@ func comparePathSpecificity(first, second pathSpecificity) int {
 	return slices.Compare(first[:], second[:])
 }
 
-// AllowsReference reports whether a push may update the ref.
 func (git *Git) AllowsReference(reference string) bool {
 	for _, pattern := range git.PushReferences {
 		if matches, _ := path.Match(pattern, reference); matches {
@@ -196,7 +178,6 @@ func (git *Git) AllowsReference(reference string) bool {
 	return false
 }
 
-// AllowsPushOption reports whether a push may carry the option.
 func (git *Git) AllowsPushOption(option string) bool {
 	for _, pattern := range git.PushOptions {
 		if prefix, anyRest := strings.CutSuffix(pattern, "*"); anyRest && strings.HasPrefix(option, prefix) || pattern == option {
@@ -206,8 +187,7 @@ func (git *Git) AllowsPushOption(option string) bool {
 	return false
 }
 
-// AgentReaches reports whether any rule of the agent targets the given
-// scheme, host and port (used to rewrite redirects into proxy form).
+// AgentReaches reports whether any rule of the agent has this target.
 func (configuration *Config) AgentReaches(agent, scheme, host string, port int) bool {
 	requestTarget := target.Target{Scheme: scheme, Host: host, Port: port}
 	for _, rule := range configuration.Rules {
@@ -226,37 +206,29 @@ type Finding struct {
 	Reason string // one of the Finding reasons
 }
 
-// Reasons of a Finding: the first check the rule fails, in the order Match
-// applies them.
+// Finding reasons: the first check a rule fails, in the order of Match.
 const (
-	// The rule has no target with this host, this port or this scheme.
+	// No target of the rule has this host, port or scheme.
 	FindingHost   = "host"
 	FindingPort   = "port"
 	FindingScheme = "scheme"
-	// No path of the rule is granted for the method, or no granted path
-	// fits. A rule with git grants only allows no other request.
+	// No path granted for the method, none that fits, or only git grants.
 	FindingMethod  = "method"
 	FindingPath    = "path"
 	FindingGitOnly = "git_only"
-	// The request is git smart HTTP: the rule has no git grant, does not
-	// grant the operation (fetch, push), or no repository fits.
+	// A git request: no git grant, not this operation, or no repository fits.
 	FindingNotGit        = "not_git"
 	FindingGitOperation  = "git_operation"
 	FindingGitRepository = "git_repository"
-	// The rule would allow the request, but it does not count: a rule for
-	// a more specific host decides, another rule of the same host fits
-	// better, or another one fits equally well.
+	// The rule would allow it, but a more specific, better or equal rule decides.
 	FindingShadowed     = DenyShadowed
 	FindingLessSpecific = "less_specific"
 	FindingConflict     = DenyConflict
-	// The rule allows the request (only for a request that Match allows).
+	// Only for a request that Match allows.
 	FindingAllows = "allows"
 )
 
-// Explain returns for every rule of the request's agent why it does not
-// allow the request, in the order of the configuration. It is for
-// troubleshooting a denial and names rules and reasons only, nothing of the
-// request.
+// Explain says for every rule of the agent why it does not allow the request.
 func (configuration *Config) Explain(request Request) []Finding {
 	operation, repository := gitproto.Classify(request.Method, request.Target.Segments, request.Target.RawQuery)
 	type verdict struct {
@@ -290,8 +262,7 @@ func (configuration *Config) Explain(request Request) []Finding {
 		entry.grant = grant
 		verdicts = append(verdicts, entry)
 	}
-	// Among the rules that pass their own checks, Match takes the best
-	// host level and there the best grant.
+	// As in Match: the best host level, there the best grant.
 	var bestGrant pathSpecificity
 	anyGrant, equalGrants := false, 0
 	for _, entry := range verdicts {
@@ -324,9 +295,7 @@ func (configuration *Config) Explain(request Request) []Finding {
 	return findings
 }
 
-// targetMismatch says what keeps the request from the targets of the
-// rule: the scheme where a target has the host and the port, else the
-// port where one has the host, else the host.
+// targetMismatch names the scheme, else the port, else the host.
 func (rule *Rule) targetMismatch(requestTarget target.Target) string {
 	reason := FindingHost
 	for _, ruleTarget := range rule.Targets {
@@ -341,8 +310,7 @@ func (rule *Rule) targetMismatch(requestTarget target.Target) string {
 	return reason
 }
 
-// grantMismatch says what keeps the request from the grants of the rule,
-// for a request that matchGrant refuses.
+// grantMismatch explains a request that matchGrant refuses.
 func (rule *Rule) grantMismatch(method string, operation gitproto.Operation) string {
 	if operation != gitproto.None {
 		switch {

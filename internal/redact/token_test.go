@@ -40,8 +40,7 @@ func TestTokens(test *testing.T) {
 	}
 }
 
-// A line without a token comes back as it is, without a copy: nearly all
-// log lines take this way.
+// A line without a token comes back without a copy.
 func TestMaskTokensKeepsLine(test *testing.T) {
 	for _, text := range []string{"no token", "skp_short only"} {
 		line := []byte(text)

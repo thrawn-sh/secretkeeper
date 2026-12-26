@@ -182,8 +182,7 @@ func TestConcurrentLinesStayWhole(test *testing.T) {
 	}
 }
 
-// An agent asking for ever new hosts does not grow the suppressor map:
-// beyond suppressKeys keys, new keys share one per group.
+// Beyond suppressKeys keys, new keys share one per group: the map stays bounded.
 func TestSuppressionKeyLimit(test *testing.T) {
 	var buffer bytes.Buffer
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)

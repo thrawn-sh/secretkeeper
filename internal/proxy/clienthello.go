@@ -14,27 +14,20 @@ import (
 	"code.shadowhunt.de/open-source/secretkeeper/internal/hostmatch"
 )
 
-// maxClientHello limits the bytes read before a tunnel is allowed: a
-// ClientHello with post-quantum key shares is over 1 KiB, the TLS limit
-// for a handshake message is 64 KiB.
+// maxClientHello is the TLS limit for a handshake message.
 const maxClientHello = 64 << 10
 
-// defaultClientHelloTimeout is how long a tunnel waits for the client's
-// first message.
+// How long a tunnel waits for the client's first message.
 const defaultClientHelloTimeout = 10 * time.Second
 
-// extensionEncryptedClientHello is the TLS extension type of ECH.
 const extensionEncryptedClientHello = 0xfe0d
 
-// Tunnel denial reasons of checkClientHello.
 const (
 	reasonNotTLS      = "not_tls"
 	reasonSNIMismatch = "sni_mismatch"
 	reasonECH         = "ech"
 )
 
-// clientHello is what the tunnel check learns from the client's first
-// message.
 type clientHello struct {
 	serverName string // normalized; empty without SNI
 	ech        bool   // encrypted_client_hello extension present
@@ -42,17 +35,14 @@ type clientHello struct {
 
 var errClientHelloRead = errors.New("client hello read")
 
-// readClientHello reads the client's first TLS message from source with
-// the standard library's parser, without answering: whatever the parser
-// would send (alerts) is discarded. It returns the parsed hello and every
-// byte it consumed, which must be forwarded unchanged.
+// readClientHello parses the first TLS message with crypto/tls and returns the
+// bytes it consumed, which are forwarded unchanged.
 func readClientHello(context context.Context, source io.Reader) (*clientHello, []byte, error) {
 	var consumed bytes.Buffer
 	connection := &recordingConnection{source: io.TeeReader(io.LimitReader(source, maxClientHello), &consumed)}
 	var hello *clientHello
 	server := tls.Server(connection, &tls.Config{
-		// GetConfigForClient runs before version negotiation: every hello
-		// reaches it, whatever versions it offers.
+		// GetConfigForClient runs before version negotiation: every hello reaches it.
 		MinVersion: tls.VersionTLS12,
 		GetConfigForClient: func(helloInformation *tls.ClientHelloInfo) (*tls.Config, error) {
 			hello = &clientHello{serverName: helloInformation.ServerName}
@@ -81,11 +71,8 @@ func readClientHello(context context.Context, source io.Reader) (*clientHello, [
 	return hello, consumed.Bytes(), nil
 }
 
-// checkClientHello decides whether a tunnel to host may carry this hello:
-// it must be TLS, and its SNI must name the CONNECT host. An IP target
-// carries no SNI (RFC 6066) or the same address. A differing SNI with the
-// ECH extension is encrypted ClientHello: the real name is hidden. The
-// ECH extension with a matching SNI is GREASE and passes.
+// checkClientHello wants TLS whose SNI names the CONNECT host; an IP target may
+// have none (RFC 6066). ECH with a matching outer SNI passes.
 func checkClientHello(hello *clientHello, readError error, host string) (reason, detail string) {
 	switch {
 	case readError != nil || hello == nil:

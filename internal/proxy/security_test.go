@@ -43,8 +43,7 @@ func (recorder *uriRecorder) last() string {
 	return recorder.uris[len(recorder.uris)-1]
 }
 
-// rawStatus sends a request line as written, without client-side
-// escaping, and returns the status.
+// rawStatus sends a request line as written and returns the status.
 func rawStatus(test *testing.T, testHarness *harness, method, requestTarget string) int {
 	test.Helper()
 	proxyAddress, _ := url.Parse(testHarness.proxy.URL)
@@ -125,8 +124,7 @@ func TestEncodedSlashAndWildcards(test *testing.T) {
 		})
 	}
 
-	// A broad rule never lets a push through as a plain POST, also when
-	// the git path is hidden behind an encoded slash.
+	// A broad rule never lets a push through as a plain POST, also behind %2F.
 	for _, requestTarget := range []string{"/forge/org/repo.git%2Fgit-receive-pack", "/forge/org/repo.git%2Finfo%2Frefs?service=git-receive-pack"} {
 		method := http.MethodPost
 		if strings.Contains(requestTarget, "info") {
@@ -296,8 +294,7 @@ func TestUpstreamTLSAlert(test *testing.T) {
 	}
 }
 
-// rawChunks sends one GET through the proxy on a connection of its own and
-// returns the sizes of the HTTP chunks of the response, and the body.
+// rawChunks sends one GET and returns the HTTP chunk sizes and the body.
 func rawChunks(test *testing.T, testHarness *harness, requestTarget string) ([]int, string) {
 	test.Helper()
 	proxyAddress, _ := url.Parse(testHarness.proxy.URL)
@@ -348,10 +345,8 @@ func rawChunks(test *testing.T, testHarness *harness, requestTarget string) ([]i
 	}
 }
 
-// The way a response is cut into chunks must not depend on whether its end
-// could be the start of a secret. Otherwise an agent that gets text of its
-// choice returned could confirm a guess at a secret piece by piece, also
-// for the secrets of other agents: every response is scanned for all.
+// How a response is cut into chunks must not depend on whether its end could
+// start a secret: that would confirm guesses, also at other agents' secrets.
 func TestChunkSizesIndependentOfSecrets(test *testing.T) {
 	files, roots := tlsUpstream(test, http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
 		responseWriter.Header().Set("Content-Type", "text/plain; charset=utf-8")

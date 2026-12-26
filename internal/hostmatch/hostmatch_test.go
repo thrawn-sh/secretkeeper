@@ -193,7 +193,6 @@ func TestCovers(test *testing.T) {
 	}
 }
 
-// mustParse is Parse for patterns that are known to be valid.
 func mustParse(text string) Pattern {
 	pattern, parseError := Parse(text)
 	if parseError != nil {

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Command secretkeeper is an egress proxy for coding agents that injects
-// credentials into outgoing requests, so the agent never sees them.
+// Command secretkeeper is an egress proxy that injects credentials for agents.
 package main
 
 import (
@@ -124,9 +123,7 @@ func commandServe(arguments []string, standardError io.Writer) int {
 		_, _ = fmt.Fprintln(standardError, loadError)
 		return 1
 	}
-	// Secrets from the environment are loaded; drop them from the
-	// environment so nothing inherits or reads them later. The copy the
-	// kernel keeps (/proc/<pid>/environ) cannot be changed from here.
+	// So nothing inherits them; /proc/<pid>/environ keeps its copy.
 	for _, variable := range configuration.SecretEnvironment {
 		_ = os.Unsetenv(variable)
 	}
@@ -170,8 +167,7 @@ func commandServe(arguments []string, standardError io.Writer) int {
 			_ = logger.Log(logging.Lifecycle, slog.LevelError, "lifecycle.listen_failed", "cannot listen", slog.String("addr", configuration.Listen.Health))
 			return 1
 		}
-		// Probes and a scraper: a few short requests. The limits keep a
-		// client on the same network from holding the port open.
+		// The limits keep a client from holding the port open.
 		healthServer = &http.Server{
 			Handler:           healthHandler(logger, metricsRegistry, configuration.Listen),
 			ReadHeaderTimeout: 5 * time.Second,
@@ -214,9 +210,7 @@ eventLoop:
 		slog.Int64("open_connections", limitedListener.Open()), slog.Int("shutdown_seconds", int(configuration.Listen.Shutdown/time.Second)))
 	shutdownContext, cancel := context.WithTimeout(context.Background(), configuration.Listen.Shutdown)
 	defer cancel()
-	// Shutdown waits for plain requests; Close then cuts the streams that
-	// are still open, and the handler closes tunnels and WebSockets and
-	// waits until every request has written its access line.
+	// Wait for plain requests, cut open streams, then end tunnels and WebSockets.
 	_ = proxyServer.Shutdown(shutdownContext)
 	_ = proxyServer.Close()
 	handlerContext, cancelHandlers := context.WithTimeout(context.Background(), 5*time.Second)
@@ -231,15 +225,12 @@ eventLoop:
 	return exitCode
 }
 
-// Limits of the health port, which serves probes and one scraper.
 const (
 	healthConnections          = 64
 	healthConnectionsPerSource = 16
 )
 
-// reportRefused returns what a listener calls for a connection it reset
-// because the source address holds its share already: a counter, and a
-// security line that is summarized when it repeats.
+// reportRefused returns the callback that counts and logs a refused connection.
 func reportRefused(logger *logging.Logger, registry *metrics.Registry, listener string, limit int) func(netip.Addr) {
 	return func(source netip.Addr) {
 		registry.Increment("secretkeeper_connections_refused_total", "listener", listener)
@@ -251,9 +242,7 @@ func reportRefused(logger *logging.Logger, registry *metrics.Registry, listener 
 	}
 }
 
-// warnDescriptorLimit warns when the process may not open enough files for
-// the connections it is to hold: a forwarded request needs one for the
-// agent and one for the upstream.
+// A forwarded request needs two descriptors: agent and upstream.
 func warnDescriptorLimit(logger *logging.Logger, connections int) {
 	var limit syscall.Rlimit
 	if syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit) != nil {
@@ -265,8 +254,7 @@ func warnDescriptorLimit(logger *logging.Logger, connections int) {
 	}
 }
 
-// descriptorReserve is the number of files the process needs besides
-// connections (listeners, log, DNS lookups).
+// descriptorReserve covers listeners, the log and DNS lookups.
 const descriptorReserve = 64
 
 func newLogger(configuration *config.Config, output io.Writer) (*logging.Logger, error) {
@@ -302,8 +290,7 @@ func healthHandler(logger *logging.Logger, metricsRegistry *metrics.Registry, li
 	serveMux.HandleFunc("GET /healthz", func(responseWriter http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(responseWriter, "ok\n")
 	})
-	// Not ready while the audit log cannot be written: the proxy then
-	// refuses every request (fail-closed).
+	// Not ready while the audit log fails: the proxy refuses every request.
 	serveMux.HandleFunc("GET /readyz", func(responseWriter http.ResponseWriter, _ *http.Request) {
 		if !logger.Healthy() {
 			http.Error(responseWriter, "not ready", http.StatusServiceUnavailable)
@@ -328,10 +315,7 @@ func healthHandler(logger *logging.Logger, metricsRegistry *metrics.Registry, li
 	return serveMux
 }
 
-// metricsDenial returns why a /metrics request is refused, or "".
-// Loopback always gets metrics; anything else needs the metrics token
-// as "Authorization: Bearer <token>". /healthz and /readyz stay open for
-// probes: they show nothing but the state.
+// metricsDenial returns "" for loopback and for the metrics token as bearer.
 func metricsDenial(request *http.Request, listen config.Listen) string {
 	if source, valid := proxy.SourceAddress(request.RemoteAddr); valid && source.IsLoopback() {
 		return ""

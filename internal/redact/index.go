@@ -8,113 +8,68 @@ import (
 	"slices"
 )
 
-// maximumPrefixLength is how many leading bytes of a pattern lead to the
-// patterns that begin with them.
+// maximumPrefixLength is how many leading bytes the filter and the starts use.
 const maximumPrefixLength = 4
 
-// bucketLimit is how many patterns may begin with the same bytes before
-// they are told apart by the bytes that follow. One secret has at most
-// eight patterns with a common start (its plain, URL-escaped and
-// JSON-escaped forms), so only bytes that three or more secrets share are
-// ever told apart one by one.
+// Beyond bucketLimit patterns with one start, the next bytes tell them apart.
 const bucketLimit = 16
 
-// compareStep is the size of the pieces in which a text is compared with a
-// pattern.
+// compareStep is the piece size of a comparison (see begins).
 const compareStep = 64
 
-// noPattern is the pattern number for "none".
 const noPattern = -1
 
-// index finds the patterns of a set in a text in one pass, in a time that
-// does not grow with the number of patterns. Searching pattern by pattern
-// costs one pass each, and a set has some fifteen patterns per secret.
+// index finds all patterns in one pass: a bit filter over the last
+// prefixLength bytes, a table from that start to a bucket of patterns, then a
+// comparison with each, the longest first.
 //
-// A scan has three stages:
-//
-//   - The filter. The scan keeps the last bytes of the text in a window
-//     (prefixLength, at most four) and tests one bit for it: is there a
-//     pattern that begins like this? Nearly all positions end here.
-//   - The start. A table leads from these first bytes to the patterns that
-//     begin with them, a bucket of at most bucketLimit. Where more
-//     patterns share a start (the keys of one vendor), nodes tell them
-//     apart byte by byte until a bucket is small enough.
-//   - The comparison. The text is compared with every pattern of the
-//     bucket, the longest first.
-//
-// What the time of a scan can show about the secrets is bounded by this
-// order. An agent that gets its own text returned can find out whether
-// some pattern begins with four bytes of its choice, and how far a text
-// follows a start that many secrets have in common. Beyond that, a
-// comparison is all or nothing over compareStep bytes: it looks at every
-// byte of a piece before it decides, so the time never tells how many
-// bytes of a guess were right, only that a whole piece was. A matcher that
-// moves through the patterns byte by byte (Aho-Corasick) is in a different
-// state after every byte that fits, which is the finer signal.
-//
-// The time is linear in the text for patterns as secrets are: a position
-// costs at most the way along a start that many patterns share and
-// bucketLimit comparisons of one piece, however many patterns there are
-// (BenchmarkHostile has the texts that come close to this). A pattern of
-// thousands of bytes that repeats itself, in a text that does the same, is
-// compared again at every repetition.
+// Timing shows whether a pattern begins with four chosen bytes and how far a
+// text follows a start that many secrets share, not how many bytes of a guess
+// were right: a comparison reads compareStep bytes before it decides.
 type index struct {
 	patterns     [][]byte
 	prefixLength int
 	prefixMask   uint32
-	// filter has one bit for the hashed start of every pattern;
-	// filterShift reduces a hash to a bit number.
+	// One bit per hashed start; filterShift reduces a hash to a bit number.
 	filter      []uint64
 	filterShift uint32
 	nodes       []node
-	// starts leads from the first bytes of a pattern to a node, steps from
-	// a node and the next byte to a node. Both are tables with open
-	// addressing and linear probing, at most half full.
+	// starts: first bytes to node; steps: node and next byte to node. Both use
+	// open addressing with linear probing, at most half full.
 	starts     []startEntry
 	startShift uint64
 	steps      []stepEntry
 	stepShift  uint64
-	// multiplier places the entries of both tables. It is random, so that
-	// no text can be built to hit long probe sequences.
+	// Random, so that no text can be built to hit long probe sequences.
 	multiplier uint64
 }
 
-// node is a place behind the start of some patterns: either the bucket of
-// the patterns that begin like this, or a branch on the next byte.
+// node is either a bucket of patterns or a branch on the next byte.
 type node struct {
-	// bucket lists the patterns to compare, the longest first.
+	// Patterns to compare, the longest first.
 	bucket []int
-	// branches is set when the patterns here are told apart by the next
-	// byte (steps); the bucket is then empty.
+	// Set when the next byte tells the patterns apart; bucket is then empty.
 	branches bool
-	// ending is the pattern that ends exactly at a branching node, or
-	// noPattern.
+	// The pattern that ends exactly at a branching node, or noPattern.
 	ending int
 }
 
-// startEntry is an entry of the table of starts.
 type startEntry struct {
 	prefix uint32
-	// next is the node plus one; zero marks a free entry.
+	// Node plus one; zero marks a free entry.
 	next int
 }
 
-// stepEntry is an entry of the table of steps.
 type stepEntry struct {
-	// key is node*256 + the byte, plus one; zero marks a free entry.
+	// node*256 + byte, plus one; zero marks a free entry.
 	key  int
 	next int
 }
 
-// filterMultiplier spreads a start over the bits of the filter (Fibonacci
-// hashing).
+// Fibonacci hashing.
 const filterMultiplier = 0x9E3779B1
 
-// The filter has filterShare bits for every start, so that few positions
-// of an unrelated text pass it. Its size is a power of two, given as an
-// exponent between smallestFilter and largestFilter; a bit number is the
-// upper part of a hash of filterHashBits, and the filter is stored in words
-// of 64 bits (1 << filterWordShift).
+// The filter has filterShare bits per start; sizes are exponents of two.
 const (
 	filterShare     = 32
 	smallestFilter  = 13
@@ -124,17 +79,14 @@ const (
 	filterWordMask  = 1<<filterWordShift - 1
 )
 
-// A table has at least smallestTable entries (as an exponent of two) and
-// slotsPerEntry places for every entry, so that a search ends after a few
-// steps; a place is the upper part of a product of tableHashBits.
+// A table has slotsPerEntry places per entry, so a search ends after few steps.
 const (
 	smallestTable = 4
 	slotsPerEntry = 2
 	tableHashBits = 64
 )
 
-// newIndex builds the index for patterns; the number of a pattern is its
-// position in the list. No pattern may be empty or occur twice.
+// newIndex numbers patterns by position; none may be empty or occur twice.
 func newIndex(patterns [][]byte) *index {
 	built := &index{patterns: patterns, prefixLength: maximumPrefixLength}
 	for _, pattern := range patterns {
@@ -191,8 +143,7 @@ func newIndex(patterns [][]byte) *index {
 	return built
 }
 
-// tableExponent returns the size of a table for count entries, as an
-// exponent of two.
+// tableExponent returns the table size for count entries as an exponent of two.
 func tableExponent(count int) uint32 {
 	exponent := uint32(smallestTable)
 	for 1<<exponent < slotsPerEntry*count {
@@ -201,10 +152,7 @@ func tableExponent(count int) uint32 {
 	return exponent
 }
 
-// addNode adds the node for the patterns of group, which all begin with
-// the same depth bytes, and returns its number. More than bucketLimit
-// patterns are told apart by their next byte; what leads there goes into
-// steps.
+// addNode adds the node for patterns that share their first depth bytes.
 func (index *index) addNode(group []int, depth int, steps map[int]int) int {
 	number := len(index.nodes)
 	index.nodes = append(index.nodes, node{ending: noPattern})
@@ -229,13 +177,11 @@ func (index *index) addNode(group []int, depth int, steps map[int]int) int {
 	return number
 }
 
-// stepKey is the key of the step from node with the byte next.
 func stepKey(node int, next byte) int {
 	return node<<8 + int(next) + 1
 }
 
-// prefixOf returns the first prefixLength bytes of text as the window of
-// the scan holds them.
+// prefixOf returns the start of text as the scan window holds it.
 func (index *index) prefixOf(text []byte) uint32 {
 	window := uint32(0)
 	for _, character := range text[:index.prefixLength] {
@@ -244,7 +190,6 @@ func (index *index) prefixOf(text []byte) uint32 {
 	return window
 }
 
-// startOf returns the node of the patterns that begin with prefix.
 func (index *index) startOf(prefix uint32) (node int, found bool) {
 	place := uint64(prefix) * index.multiplier >> index.startShift
 	for {
@@ -259,7 +204,6 @@ func (index *index) startOf(prefix uint32) (node int, found bool) {
 	}
 }
 
-// stepFrom returns the node behind node for the byte next.
 func (index *index) stepFrom(node int, next byte) (behind int, found bool) {
 	key := stepKey(node, next)
 	place := uint64(key) * index.multiplier >> index.stepShift // #nosec G115 -- a key is never negative
@@ -275,8 +219,7 @@ func (index *index) stepFrom(node int, next byte) (behind int, found bool) {
 	}
 }
 
-// longestAt returns the longest pattern that text starts with, or
-// noPattern; prefix is the start of text as prefixOf returns it.
+// longestAt returns the longest pattern text starts with, or noPattern.
 func (index *index) longestAt(text []byte, prefix uint32) int {
 	current, found := index.startOf(prefix)
 	if !found {
@@ -305,9 +248,8 @@ func (index *index) longestAt(text []byte, prefix uint32) int {
 	}
 }
 
-// begins reports whether text begins with pattern. It compares pieces of
-// compareStep bytes and looks at every byte of a piece before it decides,
-// so its time tells at most which piece differs, never which byte.
+// begins compares in pieces of compareStep bytes: its time tells which piece
+// differs, never which byte.
 func begins(text, pattern []byte) bool {
 	if len(text) < len(pattern) {
 		return false
@@ -321,8 +263,7 @@ func begins(text, pattern []byte) bool {
 	return samePiece(text[:len(pattern)], pattern)
 }
 
-// sameFullPiece reports whether two pieces of compareStep bytes are equal,
-// in a time that does not depend on where they differ.
+// sameFullPiece takes the same time wherever the pieces differ.
 func sameFullPiece(first, second *[compareStep]byte) bool {
 	difference := uint64(0)
 	for offset := 0; offset < compareStep; offset += 8 {
@@ -331,8 +272,7 @@ func sameFullPiece(first, second *[compareStep]byte) bool {
 	return difference == 0
 }
 
-// samePiece is sameFullPiece for two texts of the same length, shorter
-// than a full piece.
+// samePiece is sameFullPiece for equal lengths below compareStep.
 func samePiece(first, second []byte) bool {
 	difference := uint64(0)
 	for len(first) >= 8 && len(second) >= 8 {
@@ -345,8 +285,7 @@ func samePiece(first, second []byte) bool {
 	return difference == 0
 }
 
-// next returns the first match in text at or after from: where it starts,
-// and the longest pattern that starts there. Without a match, start is -1.
+// next returns the first match at or after from; start is -1 without one.
 func (index *index) next(text []byte, from int) (start, pattern int) {
 	prefixLength := index.prefixLength
 	if len(text)-from < prefixLength {
@@ -356,8 +295,7 @@ func (index *index) next(text []byte, from int) (start, pattern int) {
 	for _, character := range text[from : from+prefixLength-1] {
 		window = window<<8 | uint32(character)
 	}
-	// The shift is below 32 by construction; saying so spares a test in
-	// every round of the loop.
+	// The mask spares a shift-range test in every round of the loop.
 	filter, shift, mask := index.filter, index.filterShift&(filterHashBits-1), index.prefixMask
 	for end := from + prefixLength - 1; end < len(text); end++ {
 		window = (window<<8 | uint32(text[end])) & mask

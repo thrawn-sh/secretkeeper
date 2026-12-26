@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package logging writes structured log lines with classes, stable event
-// codes and a final redaction pass. Writing never includes header values,
-// bodies or query values; the redaction pass is the safety net for bugs.
+// Package logging writes structured lines with classes and stable event codes;
+// a final redaction pass is the safety net for bugs.
 package logging
 
 import (
@@ -23,10 +22,8 @@ import (
 	"code.shadowhunt.de/open-source/secretkeeper/internal/redact"
 )
 
-// Class is a log class.
 type Class string
 
-// Log classes.
 const (
 	Access    Class = "access"
 	Security  Class = "security"
@@ -35,10 +32,8 @@ const (
 	Lifecycle Class = "lifecycle"
 )
 
-// Classes lists all classes in a fixed order.
 var Classes = []Class{Access, Security, Upstream, Config, Lifecycle}
 
-// DefaultLevel returns the default level of a class.
 func DefaultLevel(class Class) slog.Level {
 	switch class {
 	case Security, Upstream:
@@ -48,8 +43,7 @@ func DefaultLevel(class Class) slog.Level {
 	}
 }
 
-// Audit reports whether a class is part of the audit trail; audit classes
-// cannot be set above their default level.
+// Audit classes (access, security) cannot be set above their default level.
 func Audit(class Class) bool { return class == Access || class == Security }
 
 // ParseLevel parses error, warn, info or debug.
@@ -67,21 +61,18 @@ func ParseLevel(text string) (slog.Level, error) {
 	return 0, fmt.Errorf("unknown log level %q (error, warn, info, debug)", text)
 }
 
-// Options configures a Logger.
 type Options struct {
 	Text bool // human-readable text instead of JSON
-	// Level is the global level; nil keeps each class's default.
-	Level *slog.Level
-	// ClassLevels overrides the level per class.
+	// nil keeps each class's default.
+	Level       *slog.Level
 	ClassLevels map[Class]slog.Level
-	// Now returns the time; nil means time.Now.
+	// nil means time.Now.
 	Now func() time.Time
-	// Secrets are masked in every line (final pass); nil masks none.
+	// Masked in every line; nil masks none.
 	Secrets *redact.Set
 }
 
-// LevelsFromEnvironment reads LOG_LEVEL and LOG_LEVEL_<CLASS>. fileLevel is the
-// level from the configuration file, used when LOG_LEVEL is unset.
+// LevelsFromEnvironment reads LOG_LEVEL (else fileLevel) and LOG_LEVEL_<CLASS>.
 func LevelsFromEnvironment(lookupEnvironment func(string) string, fileLevel string) (*slog.Level, map[Class]slog.Level, error) {
 	var global *slog.Level
 	globalText := lookupEnvironment("LOG_LEVEL")
@@ -110,11 +101,11 @@ func LevelsFromEnvironment(lookupEnvironment func(string) string, fileLevel stri
 	return global, classes, nil
 }
 
-// Logger writes log lines. It is safe for concurrent use.
+// Logger is safe for concurrent use.
 type Logger struct {
 	writeMutex sync.Mutex // held only while a finished line is written
 	output     io.Writer
-	text       bool                 // text instead of JSON
+	text       bool
 	levels     map[Class]slog.Level // fixed after New, lookup only
 	now        func() time.Time
 	secrets    *redact.Set // fixed after New
@@ -122,7 +113,6 @@ type Logger struct {
 	suppressor suppressor
 }
 
-// New returns a Logger writing to output.
 func New(output io.Writer, options Options) *Logger {
 	logger := &Logger{output: output, text: options.Text, levels: map[Class]slog.Level{}, now: options.Now, secrets: options.Secrets}
 	if logger.now == nil {
@@ -145,8 +135,7 @@ func New(output io.Writer, options Options) *Logger {
 	return logger
 }
 
-// newHandler returns a handler that formats into lineBuffer. Handlers are
-// cheap; one per line keeps formatting outside any lock.
+// One handler per line keeps formatting outside any lock.
 func (logger *Logger) newHandler(lineBuffer *bytes.Buffer) slog.Handler {
 	handlerOptions := &slog.HandlerOptions{Level: slog.LevelDebug, ReplaceAttr: replaceAttribute}
 	if logger.text {
@@ -165,19 +154,15 @@ func replaceAttribute(groups []string, attribute slog.Attr) slog.Attr {
 	return attribute
 }
 
-// Enabled reports whether a line of this class and level is written.
 func (logger *Logger) Enabled(class Class, level slog.Level) bool {
 	return level >= logger.levels[class]
 }
 
-// Healthy reports whether the last write succeeded. The proxy refuses to
-// forward while it is false (fail-closed).
+// Healthy reports whether the last write succeeded; the proxy forwards only then.
 func (logger *Logger) Healthy() bool { return !logger.failed.Load() }
 
-// ErrorWrite is returned when a line could not be written.
 var ErrorWrite = errors.New("log write failed")
 
-// Log writes one line if the class and level are enabled.
 func (logger *Logger) Log(class Class, level slog.Level, event, message string, attributes ...slog.Attr) error {
 	if !logger.Enabled(class, level) {
 		return nil
@@ -185,8 +170,7 @@ func (logger *Logger) Log(class Class, level slog.Level, event, message string, 
 	return logger.write(class, level, event, message, attributes)
 }
 
-// write formats and redacts a line in its own buffer, without a lock, and
-// then writes it in one call under writeMutex, so lines never interleave.
+// write formats and redacts without a lock; one Write call per line.
 func (logger *Logger) write(class Class, level slog.Level, event, message string, attributes []slog.Attr) error {
 	var lineBuffer bytes.Buffer
 	record := slog.NewRecord(logger.now(), level, message, 0)
@@ -225,18 +209,14 @@ func (logger *Logger) redactLine(line []byte) ([]byte, int) {
 	return line, hits + tokenHits
 }
 
-// NewRequestID returns a random request id.
 func NewRequestID() string {
 	var random [8]byte
 	_, _ = rand.Read(random[:])
 	return hex.EncodeToString(random[:])
 }
 
-// Lines with the same key (agent, target, reason, area of the path) beyond
-// suppressLimit per suppressWindow are summarized as
-// security.deny_suppressed. Beyond suppressKeys distinct keys in a window,
-// new keys are counted per group (agent, reason): an agent asking for
-// random hosts or paths neither grows the map nor floods the log.
+// Beyond suppressLimit lines per key and suppressWindow, denials are summarized;
+// beyond suppressKeys keys they are counted per group, so the map stays bounded.
 const (
 	suppressLimit  = 10
 	suppressWindow = time.Minute
@@ -255,10 +235,8 @@ type suppressorEntry struct {
 	attributes []slog.Attr
 }
 
-// AllowDenial counts a denial and reports whether to log it. group names
-// the coarse class of the key (agent, reason), detail the key itself
-// (host, area of the path); both appear in the summary line. Too many
-// distinct keys in one window are counted per group, without the detail.
+// AllowDenial counts a denial and reports whether to log it; group and detail
+// appear in the summary line.
 func (logger *Logger) AllowDenial(key string, group []slog.Attr, detail ...slog.Attr) bool {
 	logger.suppressor.mutex.Lock()
 	now := logger.now()
@@ -292,8 +270,7 @@ func (logger *Logger) AllowDenial(key string, group []slog.Attr, detail ...slog.
 	return allow
 }
 
-// FlushSuppressed writes summaries for a finished window; call it
-// periodically.
+// FlushSuppressed writes the summaries of finished windows; call periodically.
 func (logger *Logger) FlushSuppressed() {
 	logger.suppressor.mutex.Lock()
 	var finished map[string]*suppressorEntry

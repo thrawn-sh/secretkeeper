@@ -13,8 +13,7 @@ import (
 	"code.shadowhunt.de/open-source/secretkeeper/internal/secret"
 )
 
-// rawSet builds a set of the given texts as they are, without the encoded
-// variants; names[position] is the name of texts[position].
+// rawSet builds a set of the texts as they are, without encoded variants.
 func rawSet(names, texts []string) *Set {
 	setBuilder := &builder{}
 	for position, text := range texts {
@@ -32,10 +31,8 @@ func numbered(texts []string) []string {
 	return names
 }
 
-// referenceReplace is what Replace has to do, written without the index:
-// at every position from the start, the longest pattern that begins there
-// (the name that sorts first when two have the same bytes), then on behind
-// the match.
+// referenceReplace is Replace without the index: the longest pattern at each
+// position (the first name for equal bytes), then on behind the match.
 func referenceReplace(names, texts []string, data []byte) (string, Counts) {
 	var output []byte
 	counts := Counts{}
@@ -119,8 +116,7 @@ func TestIndexCases(test *testing.T) {
 	}
 }
 
-// More patterns with one start than a bucket holds: they are told apart
-// byte by byte, and a pattern may end where others go on.
+// More patterns with one start than a bucket holds; one may end where others go on.
 func TestIndexManyWithOneStart(test *testing.T) {
 	start := "vendor-key01-"
 	texts := []string{start, start[:6], start + "A", start + "AB"}
@@ -150,13 +146,10 @@ func TestIndexManyWithOneStart(test *testing.T) {
 	checkAgainstReference(test, numbered(texts), texts, []byte(data.String()))
 }
 
-// What the comparison of a secret costs must not show how much of a guess
-// was right. That holds while the forms of one secret fit into a bucket:
-// they are then compared as a whole, and only what several secrets have in
-// common is told apart byte by byte.
+// The forms of one secret fit into a bucket and are compared as a whole: only what
+// several secrets share is told apart byte by byte.
 func TestIndexBranchesOnlyOnSharedStarts(test *testing.T) {
-	// A value with every kind of character that an encoding rewrites: the
-	// most patterns one secret can have with a common start.
+	// Every kind of character an encoding rewrites: the most patterns per secret.
 	value := func(number int) string {
 		return fmt.Sprintf("common-start-%d-with/slash+plus space<angle>&and\"quote\\back=%%", number)
 	}
@@ -168,8 +161,7 @@ func TestIndexBranchesOnlyOnSharedStarts(test *testing.T) {
 				depthOf[entry.next-1] = built.prefixLength
 			}
 		}
-		// A step leads one byte further; nodes are numbered before the
-		// nodes behind them, so one pass in this order reaches all.
+		// Nodes are numbered before the nodes behind them: one pass reaches all.
 		behind := map[int][]int{}
 		for _, entry := range built.steps {
 			if entry.key != 0 {
@@ -230,9 +222,7 @@ func TestBegins(test *testing.T) {
 	}
 }
 
-// Two secrets with the same value, or two encodings that coincide: the
-// marker carries the name that sorts first, whatever the order they were
-// added in.
+// Same bytes under two names: the marker carries the name that sorts first.
 func TestIndexSameBytesTwoNames(test *testing.T) {
 	for _, names := range [][]string{{"zebra", "apple"}, {"apple", "zebra"}} {
 		set := rawSet(names, []string{"the-same-value", "the-same-value"})
@@ -265,15 +255,13 @@ func randomText(random *rand.Rand, letters, length int) string {
 	return string(text)
 }
 
-// A small alphabet makes patterns share starts, blocks and tails, and
-// makes texts that nearly match; lengths cluster around the block size.
+// A small alphabet makes patterns share starts and texts nearly match.
 func TestIndexAgainstReference(test *testing.T) {
 	random := rand.New(rand.NewPCG(7, 11))
 	lengths := []int{1, 2, 3, 4, 5, 8, 12, 15, 16, 17, 20, 31, 32, 33, 40, 47, 48, 49, 64, 70}
 	for round := range 4000 {
 		letters := []int{1, 2, 2, 3, 4, 26, 256}[round%7]
-		// Most rounds stay below bucketLimit; every fifth has enough
-		// patterns with a common start to be told apart byte by byte.
+		// Every fifth round has enough patterns with one start to branch.
 		count := 1 + random.IntN(12)
 		if round%5 == 0 {
 			count = 20 + random.IntN(60)
@@ -312,9 +300,8 @@ func TestIndexAgainstReference(test *testing.T) {
 	}
 }
 
-// The patterns of real secrets (every encoding of each) against the
-// reference, with the texts cut at every length: a match must be found as
-// soon as it is complete and never before.
+// Real secrets in every encoding, texts cut at every length: a match is found
+// as soon as it is complete and never before.
 func TestIndexVariantsAgainstReference(test *testing.T) {
 	secrets := []*secret.Value{
 		secret.New("first", []byte("sk-test-0123456789abcdefghijklmnopqrstuvwxyz")),
@@ -373,9 +360,7 @@ func TestContainsFold(test *testing.T) {
 	}
 }
 
-// The work of a scan must not grow with the number of patterns: every
-// position costs one test of the filter, and the few that pass cost a
-// lookup per block. Counted, not timed.
+// A scan must not cost more with more patterns. Counted, not timed.
 func TestIndexFilterStaysSparse(test *testing.T) {
 	random := rand.New(rand.NewPCG(3, 5))
 	alphabet := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
@@ -400,8 +385,7 @@ func TestIndexFilterStaysSparse(test *testing.T) {
 				passed++
 			}
 		}
-		// filterShare bits per prefix: about one position in 32 passes by
-		// chance, far fewer for a small set.
+		// About one position in 32 passes the filter by chance.
 		if limit := len(text) / 16; passed > limit {
 			test.Errorf("%d patterns: %d of %d positions pass the filter, more than %d", count, passed, len(text), limit)
 		}

@@ -11,10 +11,7 @@ import (
 	"testing"
 )
 
-// API clients send their key in the header of their API, and the agent
-// token takes the place of the key: x-api-key (Anthropic), Authorization
-// (OpenAI and compatible), x-goog-api-key (Gemini), api-key (Azure OpenAI).
-// Whichever carried it, the token does not reach the upstream.
+// Whichever header carries the agent token, it never reaches the upstream.
 func TestAgentTokenHeaders(test *testing.T) {
 	recorder := &recordingHandler{}
 	upstream, roots := tlsUpstream(test, recorder, false)
@@ -55,9 +52,7 @@ func TestAgentTokenHeaders(test *testing.T) {
 	}
 }
 
-// A client that derives its WebSocket URL from an HTTP base URL keeps
-// /https/ in the path. The rule for an https target covers wss anyway, so
-// a rule that allows WebSockets allows the upgrade there too.
+// A client that derives its WebSocket URL from an HTTP base URL keeps /https/.
 func TestWebSocketOnHTTPSPath(test *testing.T) {
 	upstream, roots := tlsUpstream(test, webSocketUpstream(), false)
 	testHarness := newHarness(test, basicService(upstreamPort(upstream), "    websocket: true"), harnessOptions{roots: roots})
@@ -78,9 +73,7 @@ func TestWebSocketOnHTTPSPath(test *testing.T) {
 	}
 }
 
-// After the upgrade the proxy passes bytes through without reading them,
-// so nothing of a WebSocket is scanned for secrets. A rule therefore allows
-// one only when it says so, and the rule that handles the request decides.
+// A WebSocket is not scanned for secrets, so only a rule that says so allows one.
 func TestWebSocketNeedsRule(test *testing.T) {
 	var upgrades atomic.Int64
 	socketHandler := webSocketUpstream()
@@ -123,15 +116,13 @@ func TestWebSocketNeedsRule(test *testing.T) {
 	}
 	_ = socket.Close()
 
-	// The other rule serves the same host and refuses, whichever scheme
-	// the proxy URL names, and the upstream never sees the request.
+	// The other rule of the same host refuses, whichever scheme the proxy URL names.
 	for _, scheme := range []string{"wss", "https"} {
 		if _, _, status := upgrade(test, testHarness, "/"+scheme+"/127.0.0.1/"+port+"/v1/other"); status != http.StatusForbidden {
 			test.Fatalf("/%s/ on a rule without websocket: status %d", scheme, status)
 		}
 	}
-	// What the agent is told (the whole answer is read here, so only after
-	// the status above: an open WebSocket would never end).
+	// Read the whole answer only after the status: an open WebSocket would never end.
 	request, _ := http.NewRequestWithContext(test.Context(), http.MethodGet, testHarness.proxy.URL+"/wss/127.0.0.1/"+port+"/v1/other", nil)
 	request.Header.Set("Connection", "Upgrade")
 	request.Header.Set("Upgrade", "websocket")

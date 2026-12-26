@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package secret holds secret values in a type that never prints them.
-//
-// Every formatting path (fmt verbs, JSON, text marshaling, slog) yields
-// "[REDACTED:<name>]". Only Reveal returns the plain value; a test keeps
-// Reveal calls confined to the code that injects secrets.
+// Package secret holds secrets in a type that never prints them; only Reveal
+// returns the plain value.
 package secret
 
 import (
@@ -20,12 +17,8 @@ import (
 // MaxSize is the largest accepted secret file.
 const MaxSize = 64 << 10
 
-// MinimumLength is the length below which the loader refuses a secret
-// unless its service accepts short ones. Every response is scanned for
-// every secret, and the marker a match leaves tells an agent that a text it
-// got returned is a loaded secret: a short or human-chosen value can be
-// found by trying, a random one of this length cannot. Short values also
-// mask unrelated text.
+// MinimumLength: the marker tells an agent that a text it got back is a secret,
+// so a short or human-chosen value can be found by trying.
 const MinimumLength = 20
 
 // Value is a named secret. The zero value is empty and unnamed.
@@ -34,12 +27,11 @@ type Value struct {
 	value []byte
 }
 
-// New returns a secret with the given name and value.
 func New(name string, value []byte) *Value {
 	return &Value{name: name, value: bytes.Clone(value)}
 }
 
-// Name returns the secret's name; it is not secret.
+// The name is not secret.
 func (secretValue *Value) Name() string {
 	if secretValue == nil {
 		return ""
@@ -47,8 +39,7 @@ func (secretValue *Value) Name() string {
 	return secretValue.name
 }
 
-// Length returns the length of the value, for the check against
-// MinimumLength.
+// Length is for the check against MinimumLength.
 func (secretValue *Value) Length() int {
 	if secretValue == nil {
 		return 0
@@ -72,37 +63,29 @@ func (secretValue *Value) Equal(other *Value) bool {
 	return secretValue.name == other.name && bytes.Equal(secretValue.value, other.value)
 }
 
-// Marker returns the text that stands for the secret with the given name
-// wherever its value would have been: in everything a Value prints, and in
-// responses and log lines where the value was found.
+// Marker stands wherever the value would have been.
 func Marker(name string) string { return "[REDACTED:" + name + "]" }
 
 func (secretValue *Value) redacted() string { return Marker(secretValue.Name()) }
 
-// String implements fmt.Stringer.
+// Every formatting path yields the marker.
 func (secretValue *Value) String() string { return secretValue.redacted() }
 
-// GoString implements fmt.GoStringer.
 func (secretValue *Value) GoString() string { return secretValue.redacted() }
 
-// Format implements fmt.Formatter for every verb.
 func (secretValue *Value) Format(state fmt.State, _ rune) {
 	_, _ = io.WriteString(state, secretValue.redacted())
 }
 
-// MarshalJSON implements json.Marshaler.
 func (secretValue *Value) MarshalJSON() ([]byte, error) {
 	return []byte(`"` + secretValue.redacted() + `"`), nil
 }
 
-// MarshalText implements encoding.TextMarshaler.
 func (secretValue *Value) MarshalText() ([]byte, error) { return []byte(secretValue.redacted()), nil }
 
-// LogValue implements slog.LogValuer.
 func (secretValue *Value) LogValue() slog.Value { return slog.StringValue(secretValue.redacted()) }
 
-// Errors returned by Load and FromEnvironment. They never contain the
-// value.
+// These errors never contain the value.
 var (
 	ErrorTooLarge         = errors.New("secret larger than 64 KiB")
 	ErrorEmpty            = errors.New("secret is empty")
@@ -110,10 +93,7 @@ var (
 	ErrorNotSet           = errors.New("environment variable is not set")
 )
 
-// FromEnvironment reads a secret from an environment variable, through
-// lookupEnvironment (os.LookupEnv outside tests). The same rules as for
-// files apply: one trailing line end is removed; CR, LF or NUL elsewhere,
-// an empty value or one over MaxSize are errors.
+// FromEnvironment reads a variable under the rules of Load.
 func FromEnvironment(name, variable string, lookupEnvironment func(string) (string, bool)) (*Value, error) {
 	text, found := lookupEnvironment(variable)
 	if !found {
@@ -127,9 +107,8 @@ func FromEnvironment(name, variable string, lookupEnvironment func(string) (stri
 	return parse(name, data)
 }
 
-// Load reads a secret file (symlinks are followed, as podman secrets are
-// symlinks). One trailing line end is removed; CR, LF or NUL elsewhere,
-// an empty value or a file over MaxSize are errors.
+// Load reads a secret file and removes one trailing line end; CR, LF or NUL
+// elsewhere, an empty value or more than MaxSize are errors.
 func Load(name, path string) (*Value, error) {
 	resolved, resolveError := filepath.EvalSymlinks(path)
 	if resolveError != nil {

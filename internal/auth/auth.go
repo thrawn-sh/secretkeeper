@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package auth handles agent tokens: "skp_" followed by 32 random bytes in
-// base64url. The proxy stores only SHA-256 hashes.
+// Package auth checks agent tokens; the proxy stores only their SHA-256.
 package auth
 
 import (
@@ -18,8 +17,6 @@ import (
 	"code.shadowhunt.de/open-source/secretkeeper/internal/redact"
 )
 
-// prefix starts every agent token; the redaction code recognizes tokens
-// by it.
 const prefix = redact.TokenPrefix
 
 const tokenLength = len(prefix) + 43 // 32 bytes base64url without padding
@@ -35,7 +32,6 @@ func NewToken() (token, hash string, failure error) {
 	return token, hex.EncodeToString(digest[:]), nil
 }
 
-// wellFormed checks the token format before hashing.
 func wellFormed(token string) bool {
 	if len(token) != tokenLength || !strings.HasPrefix(token, prefix) {
 		return false
@@ -44,21 +40,16 @@ func wellFormed(token string) bool {
 	return decodeError == nil
 }
 
-// Headers searched for a token, in order: the proxy's own header, then the
-// headers in which API clients send their key (the agent token takes the
-// place of the key): x-api-key (Anthropic), Authorization (OpenAI and
-// compatible), x-goog-api-key (Gemini), api-key (Azure OpenAI).
+// Searched in order; API clients send the agent token in place of their key.
 var tokenHeaders = []string{"Proxy-Authorization", "X-Api-Key", "Authorization", "X-Goog-Api-Key", "Api-Key"}
 
-// Result of Identify.
 type Result struct {
 	Agent  *config.Agent
 	Header string // header that carried the token, removed by the caller
 	Found  bool   // a token-shaped value was present
 }
 
-// Identify finds the agent token in the request headers and returns the
-// matching agent. All agents are compared in constant time.
+// Identify compares the token with every agent in constant time.
 func Identify(header http.Header, agents []*config.Agent) Result {
 	for _, name := range tokenHeaders {
 		for _, value := range header.Values(name) {
@@ -82,8 +73,7 @@ func Identify(header http.Header, agents []*config.Agent) Result {
 	return Result{}
 }
 
-// extract gets a skp_ token from "Bearer x", "Basic b64(user:x)" (token
-// as user or password) or a bare value.
+// extract accepts "Bearer x", Basic (as user or password) and a bare value.
 func extract(value string) (string, bool) {
 	value = strings.TrimSpace(value)
 	scheme, rest, hasSpace := strings.Cut(value, " ")
@@ -108,10 +98,7 @@ func extract(value string) (string, bool) {
 	return value, strings.HasPrefix(value, prefix)
 }
 
-// StripTokens removes every header value that carries a skp_ token or
-// something shaped like one, in any header, so no agent token (valid or
-// not) leaves the proxy in a header. Tokens in the query or body are the
-// agent's own doing and are not touched.
+// StripTokens drops every token-shaped header value; query and body stay.
 func StripTokens(header http.Header) {
 	names := make([]string, 0, len(header))
 	for name := range header {
@@ -136,9 +123,7 @@ func StripTokens(header http.Header) {
 	}
 }
 
-// BearerMatches reports whether an Authorization value is "Bearer
-// <token>" with a well-formed token whose SHA-256 is hash, compared in
-// constant time.
+// BearerMatches compares the hash of a bearer token in constant time.
 func BearerMatches(authorization string, hash [32]byte) bool {
 	scheme, token, hasSpace := strings.Cut(strings.TrimSpace(authorization), " ")
 	if !hasSpace || !strings.EqualFold(scheme, "bearer") {
