@@ -322,6 +322,9 @@ services:
         methods: [GET]
         paths: [/.fs/]
 
-      - name: write-own-folder
-        methods: [PUT]
+      # On one host a narrower rule adds to a broader one. So it lists everything that
+      # holds below its path, reading too; secretkeeper check warns about what a broader
+      # rule still allows there otherwise.
+      - name: own-folder
+        methods: [GET, PUT]
         paths: [/.fs/Agent/]

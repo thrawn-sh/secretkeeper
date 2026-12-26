@@ -156,6 +156,12 @@ func TestExampleRequests(test *testing.T) {
 		{"work", "GET", "/https/dev.azure.com/443/example-org/other-project/_apis/git/repositories", ""},
 		{"work", "GET", "/https/dev.azure.com/443/example-org/_apis/projects", ""},
 		{"personal", "GET", "/https/dev.azure.com/443/example-org/example-project/_apis/git/repositories", ""},
+		// Notes: read everything, write the agent's folder only.
+		{"personal", "GET", "/https/notes.example.com/443/.fs/index.md", "silverbullet/read"},
+		{"personal", "GET", "/https/notes.example.com/443/.fs/Agent/todo.md", "silverbullet/own-folder"},
+		{"personal", "PUT", "/https/notes.example.com/443/.fs/Agent/todo.md", "silverbullet/own-folder"},
+		{"personal", "PUT", "/https/notes.example.com/443/.fs/index.md", ""},
+		{"personal", "DELETE", "/https/notes.example.com/443/.fs/Agent/todo.md", ""},
 	}
 	for _, testCase := range testCases {
 		match, deny := configuration.Match(makeRequest(testCase.agent, testCase.method, testCase.proxyPath))
@@ -1428,10 +1434,11 @@ func TestListenLimits(test *testing.T) {
 	}
 }
 
-// Below host level a narrower rule adds to a broader one. Where it looks
-// like an exception (fewer methods on a narrower path, a repository
-// without push), the request still passes through the broader rule, and
-// check says so.
+// Below host level a narrower rule adds to a broader one. Whatever the
+// broader rule still allows on the paths or repositories of the narrower
+// one (other methods, push on a repository meant for fetch only) passes
+// through the broader rule, and check says so, unless the narrower rule
+// grants it itself.
 func TestNarrowerRuleWarnings(test *testing.T) {
 	configuration := mustParse(test, `services:
   - name: api
@@ -1443,7 +1450,7 @@ func TestNarrowerRuleWarnings(test *testing.T) {
       - {name: all, methods: [GET, POST, DELETE], paths: [/api/, "/repos/*/issues"]}
       - {name: admin, methods: [GET], paths: [/api/admin/]}          # meant as "read only below admin"
       - {name: issues, methods: [GET], paths: [/repos/acme/issues]}  # the same with a wildcard above it
-      - {name: upload, methods: [PUT], paths: [/api/files/]}         # adds a method: no exception
+      - {name: upload, methods: [PUT], paths: [/api/files/]}         # adds a method; the others still pass
       - {name: half, methods: [GET], paths: [/api/half/]}            # GET here and POST in the next rule:
       - {name: other-half, methods: [POST], paths: [/api/half/]}     # DELETE is still left to "all"
       - {name: whole, methods: [GET, POST, DELETE], paths: [/api/whole/]}
@@ -1469,7 +1476,8 @@ func TestNarrowerRuleWarnings(test *testing.T) {
     inject: []
     rules:
       - {name: read, git: {repos: ["org/*"], fetch: true}}
-      - {name: write, git: {repos: [org/sandbox], push_refs: ["refs/heads/*"]}}             # adds push
+      - {name: write, git: {repos: [org/sandbox], push_refs: ["refs/heads/*"]}}             # adds push; fetch still passes
+      - {name: both, git: {repos: [org/playground], fetch: true, push_refs: ["refs/heads/*"]}}
   - name: other-agent                 # work's rule does not concern personal's
     agents: [work]
     target: https://api.example.org:443
@@ -1484,15 +1492,22 @@ func TestNarrowerRuleWarnings(test *testing.T) {
 		"rules: api/half (/api/half/) grants GET, yet api/all (/api/) still allows DELETE there",
 		"rules: open/status (/status) grants GET, yet open/everything (/) still allows every other method there",
 		"rules: forge/protected (git repos org/protected) grants fetch, yet forge/all (org/*) still allows push there",
+		// A narrower rule that adds something leaves the rest to the
+		// broader rule just the same.
+		"rules: api/upload (/api/files/) grants PUT, yet api/all (/api/) still allows DELETE, GET, POST there",
+		"rules: mirror/write (git repos org/sandbox) grants push, yet mirror/read (org/*) still allows fetch there: on one host a narrower rule adds to a broader one, " +
+			"it does not restrict it; if that is meant, grant it in the narrower rule too",
 	} {
 		if !strings.Contains(warnings, want) {
 			test.Errorf("missing warning %q in:\n%s", want, warnings)
 		}
 	}
-	if count := strings.Count(warnings, "it does not restrict it"); count != 5 {
-		test.Errorf("%d warnings of this kind, want 5:\n%s", count, warnings)
+	if count := strings.Count(warnings, "it does not restrict it"); count != 7 {
+		test.Errorf("%d warnings of this kind, want 7:\n%s", count, warnings)
 	}
-	for _, unwanted := range []string{"api/upload", "api/whole", "api/other-half", "forge/narrow-refs", "mirror/", "other-agent"} {
+	// Silent: rules that grant everything the broader one allows there,
+	// and the rule of another agent.
+	for _, unwanted := range []string{"api/whole", "api/other-half", "forge/narrow-refs", "mirror/both", "other-agent"} {
 		if strings.Contains(warnings, unwanted) {
 			test.Errorf("warning about %s:\n%s", unwanted, warnings)
 		}

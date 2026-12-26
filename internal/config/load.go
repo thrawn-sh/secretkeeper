@@ -1214,12 +1214,15 @@ func (loader *loader) checkShadows() {
 	}
 }
 
-// checkNarrowerRules warns where a rule looks like an exception to a
-// broader rule of the same agent and host but is none. Below host level
+// checkNarrowerRules warns wherever a broader rule of the same agent and
+// host still allows something on the paths or repositories of a narrower
+// rule that the narrower rule does not grant itself. Below host level
 // rules only add: a request passes when any rule of the level allows it,
 // and the most specific pattern only decides which rule (and secret)
-// handles it. A narrower path with fewer methods, or a repository without
-// push, therefore leaves the rest to the broader rule.
+// handles it. A narrower path with other methods, or a repository without
+// push, therefore leaves the rest to the broader rule, whether that is
+// meant or not. A rule that grants everything the broader one allows on
+// its paths says what holds there, and the warning stops.
 func (loader *loader) checkNarrowerRules() {
 	seen := map[string]bool{}
 	// One warning per narrower pattern and broader rule, whichever agent
@@ -1230,7 +1233,8 @@ func (loader *loader) checkNarrowerRules() {
 			return
 		}
 		seen[key] = true
-		loader.addWarning("rules", "%s (%s) grants %s, yet %s (%s) still allows %s there: on one host a narrower rule adds to a broader one, it does not restrict it",
+		loader.addWarning("rules", "%s (%s) grants %s, yet %s (%s) still allows %s there: on one host a narrower rule adds to a broader one, it does not restrict it; "+
+			"if that is meant, grant it in the narrower rule too",
 			narrow.ID, narrowText, own, broad.ID, broadText, left)
 	}
 	for _, agent := range loader.configuration.Agents {
@@ -1259,7 +1263,7 @@ func (loader *loader) checkNarrowerRules() {
 							continue
 						}
 						granted := methodsOn(sameTarget, narrowGrant.Path)
-						if left := granted.missing(broadGrant); left != "" && granted.within(broadGrant) {
+						if left := granted.missing(broadGrant); left != "" {
 							warn(narrow, narrowGrant.Path.Text, methodsOn([]*Rule{narrow}, narrowGrant.Path).String(), broad, broadGrant.Path.Text, left)
 						}
 					}
@@ -1274,9 +1278,10 @@ func (loader *loader) checkNarrowerRules() {
 						}
 						fetch, push := operationsOn(sameTarget, narrowRepository)
 						broadPush := len(broad.Git.PushReferences) > 0
+						// A git rule grants fetch, push or both, so the
+						// rules of a pattern without fetch grant push, and
+						// those of one without push grant fetch.
 						switch {
-						case fetch && !broad.Git.Fetch || push && !broadPush:
-							// the narrower rule adds an operation
 						case broad.Git.Fetch && !fetch:
 							warn(narrow, "git repos "+narrowRepository.Text, "push", broad, broadRepository.Text, "fetch")
 						case broadPush && !push:
@@ -1319,14 +1324,6 @@ func methodsOn(rules []*Rule, pattern PathPattern) methodSet {
 	}
 	slices.Sort(granted.methods)
 	return granted
-}
-
-// within reports whether grant allows every method of the set.
-func (set methodSet) within(grant Grant) bool {
-	if set.anyMethod {
-		return grant.AnyMethod
-	}
-	return !slices.ContainsFunc(set.methods, func(method string) bool { return !grant.AllowsMethod(method) })
 }
 
 // missing names the methods of grant that are not in the set, or "".
