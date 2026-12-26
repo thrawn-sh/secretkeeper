@@ -100,6 +100,7 @@ jobs:
       # the same commit built in two directories must give a bit-identical binary
       - name: Reproducible build
         run: |
+          set -o pipefail
           GO="$(mise exec -- go env GOROOT)/bin/go"
           export GO
           for dir in /tmp/build-a /tmp/some/other/build-b; do
