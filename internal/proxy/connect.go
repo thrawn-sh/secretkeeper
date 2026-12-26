@@ -171,10 +171,6 @@ func (server *Server) serveConnect(responseWriter http.ResponseWriter, request *
 	waitGroup.Wait()
 }
 
-// defaultTunnelIdleTimeout closes a tunnel or WebSocket without traffic in
-// either direction: it holds a slot of max_concurrent_requests.
-const defaultTunnelIdleTimeout = 5 * time.Minute
-
 // tunnelActivity is the time of the last byte in either direction.
 type tunnelActivity struct{ last atomic.Int64 }
 

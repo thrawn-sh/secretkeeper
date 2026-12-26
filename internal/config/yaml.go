@@ -34,6 +34,8 @@ type rawListen struct {
 	MaxConnections          *int `yaml:"max_connections"`
 	MaxConnectionsPerSource *int `yaml:"max_connections_per_source"`
 	ShutdownSeconds         *int `yaml:"shutdown_seconds"`
+	ResponseIdleSeconds     *int `yaml:"response_idle_seconds"`
+	TunnelIdleSeconds       *int `yaml:"tunnel_idle_seconds"`
 }
 
 type rawLog struct {

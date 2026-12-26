@@ -1369,6 +1369,9 @@ func TestListenLimits(test *testing.T) {
 	if defaults.MaxConnections != 1024 || defaults.MaxConnectionsPerSource != 256 || defaults.Shutdown != 10*time.Second {
 		test.Errorf("defaults: %+v", defaults)
 	}
+	if defaults.ResponseIdle != 15*time.Minute || defaults.TunnelIdle != 5*time.Minute {
+		test.Errorf("default idle times: %+v", defaults)
+	}
 	parse := func(listen string) (*Config, error) {
 		return Parse([]byte("listen: "+listen+"\n"+header+sample), "/etc/secretkeeper", fakeOptions())
 	}
@@ -1397,6 +1400,12 @@ func TestListenLimits(test *testing.T) {
 	if strings.Contains(strings.Join(mustParse(test, sample).Warnings, "\n"), "max_connections_per_source") {
 		test.Error("warning with the defaults")
 	}
+	if configuration, loadError = parse("{response_idle_seconds: 1800, tunnel_idle_seconds: 1}"); loadError != nil {
+		test.Fatal(loadError)
+	}
+	if listen := configuration.Listen; listen.ResponseIdle != 30*time.Minute || listen.TunnelIdle != time.Second {
+		test.Errorf("idle times: %+v", listen)
+	}
 
 	for listen, want := range map[string]string{
 		"{max_connections: 0}":                                  "listen.max_connections: must be between 1 and 1000000",
@@ -1406,6 +1415,11 @@ func TestListenLimits(test *testing.T) {
 		"{shutdown_seconds: -1}":                                "listen.shutdown_seconds: must be between 0 and 3600",
 		"{shutdown_seconds: 3601}":                              "listen.shutdown_seconds: must be between 0 and 3600",
 		"{shutdown_seconds: 10s}":                               "cannot construct",
+		"{response_idle_seconds: 0}":                            "listen.response_idle_seconds: must be between 1 and 86400",
+		"{response_idle_seconds: 86401}":                        "listen.response_idle_seconds: must be between 1 and 86400",
+		"{tunnel_idle_seconds: 0}":                              "listen.tunnel_idle_seconds: must be between 1 and 86400",
+		"{tunnel_idle_seconds: -5}":                             "listen.tunnel_idle_seconds: must be between 1 and 86400",
+		"{tunnel_idle_seconds: 5m}":                             "cannot construct",
 		"{max_connections: many}":                               "cannot construct",
 	} {
 		if _, parseError := parse(listen); parseError == nil || !strings.Contains(parseError.Error(), want) {

@@ -45,6 +45,12 @@ type Listen struct {
 	// Shutdown is how long open requests may finish after a stop signal
 	// before they are cut.
 	Shutdown time.Duration
+	// ResponseIdle is how long an upstream may be silent: until its
+	// response header arrives, and in the middle of a body.
+	ResponseIdle time.Duration
+	// TunnelIdle is how long a CONNECT tunnel or a WebSocket may be
+	// without traffic in either direction.
+	TunnelIdle time.Duration
 	// MetricsTokenHash is the SHA-256 of the token /metrics wants from
 	// clients that are not on loopback. Without it, only loopback gets
 	// metrics.
@@ -60,6 +66,12 @@ const (
 	sourceShare            = 4
 	DefaultShutdownSeconds = 10
 	maximumShutdownSeconds = 3600
+	// An LLM request without streaming sends nothing until the answer is
+	// complete, so the upstream gets a quarter of an hour. A tunnel or
+	// WebSocket holds a slot of its agent and gets less.
+	DefaultResponseIdleSeconds = 900
+	DefaultTunnelIdleSeconds   = 300
+	maximumIdleSeconds         = 86400
 )
 
 // Log holds the logging defaults from the file (environment wins).

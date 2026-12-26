@@ -24,6 +24,11 @@ listen:
   # Seconds that open requests get to finish when the proxy stops (it has no reload: every
   # configuration change is a restart). The container needs at least as long to stop.
   # shutdown_seconds: 10
+  # Seconds an upstream may be silent, before its response header and in the middle of a
+  # body, and seconds a tunnel or WebSocket may be without traffic. Both hold a slot of
+  # their agent (max_concurrent_requests) until then.
+  # response_idle_seconds: 900
+  # tunnel_idle_seconds: 300
 
 log:
   level: info                     # error | warn | info | debug (access/security stay on)

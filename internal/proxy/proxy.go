@@ -59,30 +59,21 @@ type Options struct {
 	// ClientHelloTimeout replaces how long a tunnel waits for the
 	// client's TLS ClientHello (tests); zero means 10 seconds.
 	ClientHelloTimeout time.Duration
-	// TunnelIdleTimeout replaces how long a tunnel or WebSocket may be
-	// idle (tests); zero means 5 minutes.
-	TunnelIdleTimeout time.Duration
-	// ResponseIdleTimeout replaces how long an upstream may stay silent in
-	// the middle of a response body (tests); zero means 15 minutes.
-	ResponseIdleTimeout time.Duration
 }
 
 // tunnelIdleTimeout is how long a tunnel or WebSocket may be without
-// traffic in either direction.
+// traffic in either direction (listen.tunnel_idle_seconds): it holds a
+// slot of its agent.
 func (server *Server) tunnelIdleTimeout() time.Duration {
-	if server.options.TunnelIdleTimeout > 0 {
-		return server.options.TunnelIdleTimeout
-	}
-	return defaultTunnelIdleTimeout
+	return server.state.configuration.Listen.TunnelIdle
 }
 
 // responseIdleTimeout is how long an upstream may stay silent in the
-// middle of a response body.
+// middle of a response body (listen.response_idle_seconds). A stream has
+// no total timeout; an upstream that is silent for as long as it may take
+// for the header is gone.
 func (server *Server) responseIdleTimeout() time.Duration {
-	if server.options.ResponseIdleTimeout > 0 {
-		return server.options.ResponseIdleTimeout
-	}
-	return responseIdleTimeout
+	return server.state.configuration.Listen.ResponseIdle
 }
 
 // Server is the proxy handler for one configuration, fixed at New.
@@ -133,7 +124,7 @@ func New(logger *logging.Logger, registry *metrics.Registry, configuration *conf
 	redaction := redactSet(configuration)
 	for _, rule := range configuration.Rules {
 		state.rules[rule] = &ruleRuntime{
-			transport:     newTransport(rule, server.ownAddresses, options.RootCAs, registry),
+			transport:     newTransport(rule, server.ownAddresses, options.RootCAs, registry, configuration.Listen.ResponseIdle),
 			redaction:     redaction,
 			injectedQuery: injectedQuery(rule),
 			credentials:   newCredentialPolicy(rule),

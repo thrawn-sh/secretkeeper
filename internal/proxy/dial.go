@@ -103,14 +103,11 @@ func control(allowed []netip.Prefix, localAddresses []netip.Addr) func(string, s
 	}
 }
 
-// Timeouts for upstream connections.
+// Timeouts for upstream connections. How long an upstream may take for its
+// response header is a setting (listen.response_idle_seconds).
 const (
 	dialTimeout           = 10 * time.Second
 	tlsTimeout            = 10 * time.Second
-	responseHeaderTimeout = 15 * time.Minute // LLM requests without streaming are slow
-	// A stream has no total timeout. An upstream that stays silent in the
-	// middle of a body for as long as it may take for the header is gone.
-	responseIdleTimeout   = responseHeaderTimeout
 	idleConnectionTimeout = 90 * time.Second
 )
 
@@ -148,7 +145,7 @@ func countingDial(dial func(context.Context, string, string) (net.Conn, error), 
 
 // newTransport returns the pooled transport of one rule. Pools are never
 // shared between rules, so TLS settings and address allowances never mix.
-func newTransport(rule *config.Rule, localAddresses []netip.Addr, roots *x509.CertPool, registry *metrics.Registry) *http.Transport {
+func newTransport(rule *config.Rule, localAddresses []netip.Addr, roots *x509.CertPool, registry *metrics.Registry, responseIdle time.Duration) *http.Transport {
 	if rule.RootCAs != nil {
 		roots = rule.RootCAs
 	}
@@ -159,7 +156,7 @@ func newTransport(rule *config.Rule, localAddresses []netip.Addr, roots *x509.Ce
 		// The session cache spares a full handshake after the pool timed out.
 		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots, ClientSessionCache: tls.NewLRUClientSessionCache(64)},
 		TLSHandshakeTimeout:   tlsTimeout,
-		ResponseHeaderTimeout: responseHeaderTimeout,
+		ResponseHeaderTimeout: responseIdle,
 		ExpectContinueTimeout: time.Second,
 		IdleConnTimeout:       idleConnectionTimeout,
 		MaxIdleConnsPerHost:   32,

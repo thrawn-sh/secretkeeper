@@ -75,6 +75,26 @@ func TestResponseIdleTimeout(test *testing.T) {
 	waitFor(test, func() bool { return testHarness.server.limiter.active["a"].Load() == 0 })
 }
 
+// The same setting bounds how long an upstream may take for its response
+// header: silence is silence, before the header or in the middle of a body.
+func TestResponseHeaderTimeout(test *testing.T) {
+	upstream, roots := tlsUpstream(test, http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		<-request.Context().Done()
+	}), false)
+	testHarness := newHarness(test, basicService(upstreamPort(upstream), ""), harnessOptions{roots: roots, responseIdleTimeout: 200 * time.Millisecond})
+	started := time.Now()
+	reply, body := testHarness.get(testHarness.proxyURL(upstream, "/v1/silent"), "a")
+	if reply.StatusCode != http.StatusGatewayTimeout || !strings.Contains(body, "upstream timeout") {
+		test.Fatalf("status %d: %s", reply.StatusCode, body)
+	}
+	if elapsed := time.Since(started); elapsed < 200*time.Millisecond || elapsed > 5*time.Second {
+		test.Errorf("answered after %v", elapsed)
+	}
+	if lines := testHarness.logLines(`"event":"upstream.timeout"`, `"reason":"timeout"`, `"path":"/v1/silent"`); len(lines) != 1 {
+		test.Errorf("timeout line:\n%s", testHarness.logs.String())
+	}
+}
+
 // A WebSocket without traffic in either direction is closed like a tunnel;
 // one busy direction keeps it open.
 func TestWebSocketIdleTimeout(test *testing.T) {

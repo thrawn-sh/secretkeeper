@@ -224,8 +224,8 @@ func (loader *loader) load(raw *rawConfig) {
 	}
 }
 
-// loadListenLimits reads the connection limits and the shutdown time of
-// the proxy port.
+// loadListenLimits reads the connection limits, the shutdown time and the
+// idle times of the proxy port.
 func (loader *loader) loadListenLimits(raw *rawListen) {
 	listen := &loader.configuration.Listen
 	listen.MaxConnections = DefaultMaxConnections
@@ -250,6 +250,21 @@ func (loader *loader) loadListenLimits(raw *rawListen) {
 			loader.addProblem("listen.shutdown_seconds", "must be between 0 and %d", maximumShutdownSeconds)
 		}
 	}
+	listen.ResponseIdle = loader.idleTime("listen.response_idle_seconds", raw.ResponseIdleSeconds, DefaultResponseIdleSeconds)
+	listen.TunnelIdle = loader.idleTime("listen.tunnel_idle_seconds", raw.TunnelIdleSeconds, DefaultTunnelIdleSeconds)
+}
+
+// idleTime reads one of the idle times of the listen block. None can be
+// switched off: what is silent for good would hold its slot for good.
+func (loader *loader) idleTime(where string, seconds *int, defaultSeconds int) time.Duration {
+	if seconds == nil {
+		return time.Duration(defaultSeconds) * time.Second
+	}
+	if *seconds < 1 || *seconds > maximumIdleSeconds {
+		loader.addProblem(where, "must be between 1 and %d", maximumIdleSeconds)
+		return time.Duration(defaultSeconds) * time.Second
+	}
+	return time.Duration(*seconds) * time.Second
 }
 
 // checkSourceShare warns when agents may have more requests open than one

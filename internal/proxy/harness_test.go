@@ -163,6 +163,14 @@ func newHarness(test *testing.T, yaml string, options harnessOptions) *harness {
 	if parseError != nil {
 		test.Fatalf("config: %v", parseError)
 	}
+	// Idle times as short as a test needs them; the settings are in
+	// seconds.
+	if options.tunnelIdleTimeout > 0 {
+		configuration.Listen.TunnelIdle = options.tunnelIdleTimeout
+	}
+	if options.responseIdleTimeout > 0 {
+		configuration.Listen.ResponseIdle = options.responseIdleTimeout
+	}
 	testHarness.configuration = configuration
 	output := io.MultiWriter(testHarness.logs, &allLogs)
 	if options.extraLogOutput != nil {
@@ -171,7 +179,7 @@ func newHarness(test *testing.T, yaml string, options harnessOptions) *harness {
 	logger := logging.New(output, logging.Options{Secrets: redact.NewSet(configuration.Secrets), ClassLevels: options.logLevels})
 	testHarness.server = New(logger, metrics.New(), configuration, Options{
 		RootCAs: options.roots, EgressPrivateCIDRs: options.egressPrivateCIDRs, EgressHosts: options.egressHosts,
-		ClientHelloTimeout: options.clientHelloTimeout, TunnelIdleTimeout: options.tunnelIdleTimeout, ResponseIdleTimeout: options.responseIdleTimeout,
+		ClientHelloTimeout: options.clientHelloTimeout,
 	})
 	// The production listener: its connections allow half-close.
 	testHarness.proxy = httptest.NewUnstartedServer(testHarness.server)

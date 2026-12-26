@@ -17,7 +17,9 @@
         "metrics_token_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "SHA-256 of the token (secretkeeper token) that /metrics wants as Bearer from clients not on loopback; without it only loopback gets metrics" },
         "max_connections": { "type": "integer", "minimum": 1, "maximum": 1000000, "description": "connections the proxy port holds at the same time (default 1024); every open request, stream, tunnel and idle keep-alive connection is one, further ones wait" },
         "max_connections_per_source": { "type": "integer", "minimum": 1, "description": "how many of them one source address may hold (default: a quarter of max_connections); further ones are reset" },
-        "shutdown_seconds": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "how long open requests may finish after SIGTERM before they are cut (default 10)" }
+        "shutdown_seconds": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "how long open requests may finish after SIGTERM before they are cut (default 10)" },
+        "response_idle_seconds": { "type": "integer", "minimum": 1, "maximum": 86400, "description": "how long an upstream may be silent, before its response header and in the middle of a body, until the response is cut (default 900)" },
+        "tunnel_idle_seconds": { "type": "integer", "minimum": 1, "maximum": 86400, "description": "how long a CONNECT tunnel or a WebSocket may be without traffic in either direction until it is closed (default 300)" }
       }
     },
     "log": {
