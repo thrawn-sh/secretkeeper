@@ -143,7 +143,7 @@ services:
 EOF
   chmod 0444 "$work_directory/config.yaml.new"
   # Replaced by rename (new inode), as most editors do.
-  mv "$work_directory/config.yaml.new" "$work_directory/config.yaml"
+  mv -f "$work_directory/config.yaml.new" "$work_directory/config.yaml"
 }
 write_config /headers
 
