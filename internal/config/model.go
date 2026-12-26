@@ -113,12 +113,18 @@ type AgentEgress struct {
 	Deny  []HostPort
 }
 
+// anyPort is the port of a deny entry written without one.
+const anyPort = 0
+
 type HostPort struct {
 	Host hostmatch.Pattern
 	Port int
 }
 
 func (hostPort HostPort) String() string {
+	if hostPort.Port == anyPort {
+		return hostPort.Host.String()
+	}
 	return hostPort.Host.String() + ":" + strconv.Itoa(hostPort.Port)
 }
 
@@ -373,7 +379,7 @@ func (configuration *Config) ServiceHost(host string) bool {
 func (configuration *Config) EgressAllowed(agent, host string, port int) bool {
 	matchesAny := func(list []HostPort) bool {
 		for _, hostPort := range list {
-			if hostPort.Port == port && hostPort.Host.Match(host) {
+			if (hostPort.Port == port || hostPort.Port == anyPort) && hostPort.Host.Match(host) {
 				return true
 			}
 		}

@@ -764,9 +764,13 @@ func TestEgress(test *testing.T) {
 	if !configuration.ServiceHost("git.example.com") || !configuration.ServiceHost("x.y.example.com") || configuration.ServiceHost("pkg.go.dev") {
 		test.Fatal("ServiceHost")
 	}
-	allow := mustParse(test, "egress: {default: allow, deny: [\"*.bad.example\"]}\n"+sample)
+	allow := mustParse(test, "egress: {default: allow, deny: [\"*.bad.example\", \"port.example:8443\"]}\n"+sample)
 	if allow.EgressAllowed("personal", "x.bad.example", 443) || !allow.EgressAllowed("personal", "good.example", 443) {
 		test.Fatal("default allow")
+	}
+	// A deny entry without a port closes every port, one with a port only that.
+	if allow.EgressAllowed("personal", "x.bad.example", 8443) || allow.EgressAllowed("personal", "port.example", 8443) || !allow.EgressAllowed("personal", "port.example", 443) {
+		test.Fatal("ports of deny entries")
 	}
 }
 
@@ -1428,7 +1432,7 @@ func TestEgressPerAgent(test *testing.T) {
 
 	// With default: allow, an agent's deny list adds to the shared one.
 	open := mustParse(test, "egress: {default: allow, deny: [bad.example], agents: {work: {deny: [\"*.internal.example\"]}}}\n"+sample)
-	if open.EgressAllowed("work", "x.internal.example", 443) || !open.EgressAllowed("personal", "x.internal.example", 443) ||
+	if open.EgressAllowed("work", "x.internal.example", 443) || open.EgressAllowed("work", "x.internal.example", 8443) || !open.EgressAllowed("personal", "x.internal.example", 443) ||
 		open.EgressAllowed("personal", "bad.example", 443) || !open.EgressAllowed("work", "good.example", 443) {
 		test.Error("deny lists with default: allow")
 	}

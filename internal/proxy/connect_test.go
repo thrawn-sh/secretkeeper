@@ -639,3 +639,26 @@ services:
 		test.Errorf("denial not logged: %s", testHarness.logs.String())
 	}
 }
+
+// With default: allow, a deny entry without a port closes every port of the host.
+func TestEgressDenyWithoutPort(test *testing.T) {
+	upstream := newRecordingUpstream(test)
+	port := upstream.port()
+	testHarness := newHarness(test, `egress:
+  default: allow
+  deny: [tunnel.test]
+services:
+  - name: svc
+    agents: [a]
+    target: https://svc.example.com:443
+    inject: []
+    methods: [GET]
+    paths: [/]
+`, harnessOptions{egressPrivateCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}, egressHosts: testHostAddresses})
+	if _, _, status := openTunnel(test, testHarness, "tunnel.test:"+port); status != http.StatusForbidden {
+		test.Errorf("denied host on port %s: status %d", port, status)
+	}
+	if _, _, status := openTunnel(test, testHarness, "127.0.0.1:"+port); status != http.StatusOK {
+		test.Errorf("host that is not denied: status %d", status)
+	}
+}

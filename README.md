@@ -150,7 +150,7 @@ Never into request bodies or WebSocket frames: where the agent writes content, t
 
 **Egress (off by default).** `CONNECT` tunnels without secrets, for tools that only know `HTTPS_PROXY`.
 - Every `CONNECT` is refused without an `egress` block, or with `default: deny` (the default) and no `allow` list. `default: allow` warns at load.
-- Patterns like `target` hosts; port 443 unless given (`example.com:8443`).
+- Patterns like `target` hosts, with an optional port (`example.com:8443`). Without one, `allow` means 443 and `deny` every port.
 - `allow` and `deny` apply to every agent, `egress.agents.<name>` to one agent in addition. Prefer the latter: a shared list opens every host to every agent.
 - Always refused: private addresses, and hosts with a service rule (they use the proxy URL form).
 - The client's first message (within 10 s, at most 64 KiB) must be a TLS ClientHello whose server name is the `CONNECT` host; an IP target has none. Otherwise the tunnel is closed after the `200`: `not_tls`, `sni_mismatch`, or `ech` (Encrypted ClientHello with another outer name).
@@ -405,6 +405,7 @@ There are no releases yet. Changes of December 2026 that need action on an exist
 - One source address may hold a quarter of `listen.max_connections` (`listen.max_connections_per_source`), and an agent may send 300 requests per minute unless it sets `max_requests_per_minute`.
 - A response whose upstream is silent for 15 minutes is cut; an idle WebSocket is closed after 5 minutes (`listen.response_idle_seconds`, `listen.tunnel_idle_seconds`).
 - A WebSocket only opens on a rule with `websocket: true`; a `wss` or `ws` target without it is a load error.
+- An `egress` `deny` entry without a port closes every port of the host, not only 443.
 - `check` warns about agents without `sources` and about everything a broader rule still allows on the paths of a narrower one. Run it before the restart.
 
 ## License

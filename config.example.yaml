@@ -74,7 +74,7 @@ agents:
 #    - docs.python.org
 #    - pkg.go.dev
 #    - developer.mozilla.org
-#  deny: []                        # only used with default: allow
+#  deny: []                        # only used with default: allow; no port means every port
 #  agents:                         # for one agent, in addition to the lists above
 #    work:
 #      allow:

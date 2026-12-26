@@ -354,10 +354,10 @@ func (loader *loader) loadEgress(rawEgress *rawEgress) {
 	default:
 		loader.addProblem("egress.default", "must be deny or allow")
 	}
-	parseList := func(list []string, field string) []HostPort {
+	parseList := func(list []string, field string, defaultPort int) []HostPort {
 		var hostPorts []HostPort
 		for _, entry := range list {
-			hostPort, parseError := parseHostPort(entry, 443)
+			hostPort, parseError := parseHostPort(entry, defaultPort)
 			if parseError != nil {
 				loader.addProblem(field, "%q: %v", entry, parseError)
 				continue
@@ -366,8 +366,8 @@ func (loader *loader) loadEgress(rawEgress *rawEgress) {
 		}
 		return hostPorts
 	}
-	loader.configuration.Egress.Allow = parseList(rawEgress.Allow, "egress.allow")
-	loader.configuration.Egress.Deny = parseList(rawEgress.Deny, "egress.deny")
+	loader.configuration.Egress.Allow = parseList(rawEgress.Allow, "egress.allow", 443)
+	loader.configuration.Egress.Deny = parseList(rawEgress.Deny, "egress.deny", anyPort)
 	if !loader.configuration.Egress.DefaultAllow && len(rawEgress.Deny) > 0 {
 		loader.addWarning("egress.deny", "has no effect with default: deny")
 	}
@@ -383,7 +383,7 @@ func (loader *loader) loadEgress(rawEgress *rawEgress) {
 			continue
 		}
 		own := rawEgress.Agents[agentName]
-		lists := AgentEgress{Allow: parseList(own.Allow, where+".allow"), Deny: parseList(own.Deny, where+".deny")}
+		lists := AgentEgress{Allow: parseList(own.Allow, where+".allow", 443), Deny: parseList(own.Deny, where+".deny", anyPort)}
 		switch {
 		case len(own.Allow) == 0 && len(own.Deny) == 0:
 			loader.addProblem(where, "needs allow or deny")

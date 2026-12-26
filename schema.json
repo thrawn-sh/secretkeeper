@@ -78,7 +78,7 @@
     "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" },
     "hostPattern": {
       "type": "string",
-      "description": "host, *.domain (one label) or **.domain (one or more labels), optional :port (default 443)"
+      "description": "host, *.domain (one label) or **.domain (one or more labels), optional :port (without one: 443 in allow, every port in deny)"
     },
     "target": {
       "type": "string",
