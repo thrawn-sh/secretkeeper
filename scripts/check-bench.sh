@@ -7,6 +7,8 @@
 # The limits are ratios between benchmarks of the same run, so they hold on
 # a fast and on a slow machine: what a thousand secrets cost compared with
 # one, what a request through the proxy costs compared with a direct one.
+# One limit is a time: a small request may take at most 5 ms longer through
+# the proxy than directly, which is several times what a slow machine needs.
 # Every benchmark runs BENCH_COUNT times (default 3) for BENCH_TIME each
 # (default 0.5s); the best run counts, which keeps a busy machine from
 # failing the check. bench/README.md explains the benchmarks and has the
@@ -47,6 +49,21 @@ function check(what, numerator, denominator, limit,    ratio) {
     }
 }
 
+# added(what, slower, faster, limit): slower may take at most limit
+# milliseconds longer than faster.
+function added(what, slower, faster, limit,    difference) {
+    if (!(slower in best) || !(faster in best)) {
+        printf "FAIL  %-58s benchmark missing\n", what
+        failed = 1
+        return
+    }
+    difference = (best[slower] - best[faster]) / 1000000
+    printf "%-5s %-58s %6.2f  (limit %.1f)\n", (difference > limit ? "FAIL" : "ok"), what, difference, limit
+    if (difference > limit) {
+        failed = 1
+    }
+}
+
 END {
     print ""
     print "Ratios, best of the runs:"
@@ -61,6 +78,9 @@ END {
     check("request: 1000 agents / 16 agents", "BenchmarkManyAgents/agents=1000/x", "BenchmarkManyAgents/agents=16/x", 2.0)
     check("stream: 1000 agents / 16 agents", "BenchmarkManyAgents/agents=1000/stream", "BenchmarkManyAgents/agents=16/stream", 2.0)
     check("small request: through the proxy / direct", "BenchmarkOverhead/proxy", "BenchmarkOverhead/direct", 4.0)
+    print ""
+    print "Added time in milliseconds, best of the runs:"
+    added("small request: through the proxy - direct", "BenchmarkOverhead/proxy", "BenchmarkOverhead/direct", 5.0)
     exit failed
 }
 ' "${results}"

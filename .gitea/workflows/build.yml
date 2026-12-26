@@ -70,7 +70,8 @@ jobs:
         run: mise exec -- govulncheck ./...
 
       # ratios within one run (bench/README.md), so the speed of the runner
-      # does not matter
+      # does not matter, and one time with a wide bound: at most 5 ms added
+      # to a small request
       - name: Benchmark limits
         run: mise exec -- sh scripts/check-bench.sh
 
