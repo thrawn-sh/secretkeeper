@@ -54,6 +54,8 @@ func TestIdentify(test *testing.T) {
 		{"proxy basic user", http.Header{"Proxy-Authorization": {basic(tokenB, "")}}, "b", "Proxy-Authorization", true},
 		{"x-api-key", http.Header{"X-Api-Key": {tokenA}}, "a", "X-Api-Key", true},
 		{"authorization", http.Header{"Authorization": {"Bearer " + tokenB}}, "b", "Authorization", true},
+		{"authorization token scheme", http.Header{"Authorization": {"token " + tokenA}}, "a", "Authorization", true},
+		{"token scheme any case", http.Header{"Authorization": {"Token " + tokenB}}, "b", "Authorization", true},
 		{"x-goog-api-key", http.Header{"X-Goog-Api-Key": {tokenA}}, "a", "X-Goog-Api-Key", true},
 		{"api-key", http.Header{"Api-Key": {tokenB}}, "b", "Api-Key", true},
 		{"the proxy's own header first", http.Header{"Api-Key": {tokenB}, "X-Goog-Api-Key": {tokenB}, "Proxy-Authorization": {"Bearer " + tokenA}}, "a", "Proxy-Authorization", true},
@@ -83,12 +85,13 @@ func TestStripTokens(test *testing.T) {
 		"X-Api-Key":     {"keep-me", token},
 		"X-Forwarded":   {"for=agent; token=" + token},
 		"X-Short":       {"id=skp_abc"},
+		"X-Gitea":       {"token " + token},
 	}
 	StripTokens(header)
 	if header.Get("Authorization") != "" || len(header.Values("X-Api-Key")) != 1 || header.Get("X-Api-Key") != "keep-me" {
 		test.Fatalf("%v", header)
 	}
-	if header.Get("X-Forwarded") != "" || header.Get("X-Short") != "id=skp_abc" {
+	if header.Get("X-Forwarded") != "" || header.Get("X-Gitea") != "" || header.Get("X-Short") != "id=skp_abc" {
 		test.Fatalf("token in other header: %v", header)
 	}
 }

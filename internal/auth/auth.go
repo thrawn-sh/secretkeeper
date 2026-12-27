@@ -80,7 +80,7 @@ func extract(value string) (string, bool) {
 	if hasSpace {
 		rest = strings.TrimSpace(rest)
 		switch strings.ToLower(scheme) {
-		case "bearer":
+		case "bearer", "token": // token: Gitea clients
 			return rest, strings.HasPrefix(rest, prefix)
 		case "basic":
 			decoded, decodeError := base64.StdEncoding.DecodeString(rest)

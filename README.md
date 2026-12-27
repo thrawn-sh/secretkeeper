@@ -54,7 +54,7 @@ http://<proxy>/<scheme>/<host>/<port>/<path>?<query>
 ```
 - **Scheme:** `https` or `wss`; `http`/`ws` only without secrets. The port is mandatory, the query is forwarded unchanged.
 - **Ambiguous targets are rejected**, not cleaned up: userinfo, percent-encoded host characters, non-canonical IPs (`127.1`), dot segments (also `%2e%2e`), empty segments, ports with leading zeros.
-- **Agent token:** accepted in `Proxy-Authorization` (`Bearer`, or `Basic` as user or password), `x-api-key`, `Authorization`, `x-goog-api-key`, `api-key`, in this order. The header that carried it is removed, and so is every header value shaped like a `skp_` token. Query and body are not touched.
+- **Agent token:** accepted in `Proxy-Authorization` (`Bearer`, `token` as Gitea clients send it, or `Basic` as user or password), `x-api-key`, `Authorization`, `x-goog-api-key`, `api-key`, in this order. The header that carried it is removed, and so is every header value shaped like a `skp_` token. Query and body are not touched.
 - **`sources`:** the token only works from these addresses (`security.source_mismatch`). `check` warns about agents without it.
 - **Removed headers:** `X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`, `X-Original-URL`, `X-Rewrite-URL`; frameworks apply them after the rule check.
 - **`Upgrade`:** only `websocket`, and only on a rule with `websocket: true` (`security.upgrade_denied`), because WebSocket frames are not scanned for secrets. The proxy URL may say `wss` or `https`.
