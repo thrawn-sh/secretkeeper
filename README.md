@@ -30,7 +30,7 @@ $> secretkeeper serve -config config.yaml
 version: 1
 agents:
   dev:
-    token_sha256: "3f…"
+    token_sha256: "3f…"               # or env:NAME, read from the environment
     sources: [10.89.1.10]             # the agent container's address; without it the token works from anywhere
     max_concurrent_requests: 32       # optional, default 64
     max_requests_per_minute: 600      # optional, default 300

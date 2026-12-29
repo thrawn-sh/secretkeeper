@@ -14,7 +14,7 @@
       "properties": {
         "proxy": { "type": "string", "description": "host:port of the proxy (default :8080)" },
         "health": { "type": "string", "description": "host:port for /healthz, /readyz, /metrics (default :9090, empty disables)" },
-        "metrics_token_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "SHA-256 of the Bearer token for /metrics (secretkeeper token); without it only loopback gets metrics" },
+        "metrics_token_sha256": { "type": "string", "pattern": "^([0-9a-f]{64}|env:[A-Za-z_][A-Za-z0-9_]*)$", "description": "SHA-256 of the Bearer token for /metrics (secretkeeper token), or env:NAME; without it only loopback gets metrics" },
         "max_connections": { "type": "integer", "minimum": 1, "maximum": 1000000, "description": "connections on the proxy port, one per open request, stream, tunnel or idle connection (default 1024); further ones wait" },
         "max_connections_per_source": { "type": "integer", "minimum": 1, "description": "connections of one source address (default: a quarter); further ones are reset" },
         "shutdown_seconds": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "how long open requests may finish after SIGTERM before they are cut (default 10)" },
@@ -38,7 +38,7 @@
         "additionalProperties": false,
         "required": ["token_sha256"],
         "properties": {
-          "token_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "printed by: secretkeeper token" },
+          "token_sha256": { "type": "string", "pattern": "^([0-9a-f]{64}|env:[A-Za-z_][A-Za-z0-9_]*)$", "description": "printed by: secretkeeper token; or env:NAME" },
           "sources": { "type": "array", "items": { "type": "string" }, "description": "allowed source IPs or CIDRs (empty: any)" },
           "max_concurrent_requests": { "type": "integer", "minimum": 1, "maximum": 10000, "description": "open requests, streams and tunnels at the same time (default 64)" },
           "max_requests_per_minute": { "type": "integer", "minimum": 1, "maximum": 1000000, "description": "request allowance: this many at once, refilled evenly at this rate (default 300)" }

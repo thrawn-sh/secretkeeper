@@ -3,6 +3,8 @@
 package config
 
 import (
+	"bytes"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -1683,5 +1685,40 @@ func TestAgentsWithoutSources(test *testing.T) {
 	}
 	if strings.Contains(strings.Join(configuration.Warnings, "\n"), "without sources") {
 		test.Errorf("every agent has sources: %v", configuration.Warnings)
+	}
+}
+
+func TestTokenHashFromEnvironment(test *testing.T) {
+	environment := map[string]string{"WORK_HASH": hashWork + "\n", "METRICS_HASH": strings.Repeat("ab", 32), "BAD": "xyz"}
+	options := fakeOptions()
+	options.LookupEnvironment = func(variable string) (string, bool) {
+		value, found := environment[variable]
+		return value, found
+	}
+	document := strings.Replace(header, `"`+hashWork+`"`, "env:WORK_HASH", 1) + "listen: {metrics_token_sha256: env:METRICS_HASH}\nservices:\n  - {name: open, agents: [work], target: \"https://open.example.com:443\", inject: [], methods: [GET], paths: [/]}\n"
+	configuration, loadError := Parse([]byte(document), "/etc/secretkeeper", options)
+	if loadError != nil {
+		test.Fatal(loadError)
+	}
+	want, _ := hex.DecodeString(hashWork)
+	if work := configuration.agentsByName["work"]; !bytes.Equal(work.TokenHash[:], want) {
+		test.Fatal("agent hash from env:WORK_HASH")
+	}
+	if !configuration.Listen.HasMetricsTokenHash || configuration.Listen.MetricsTokenHash[0] != 0xab {
+		test.Fatal("metrics hash from env:METRICS_HASH")
+	}
+	if strings.Join(configuration.SecretEnvironment, ",") != "METRICS_HASH,WORK_HASH" {
+		test.Fatalf("secret environment: %v", configuration.SecretEnvironment)
+	}
+	for reference, want := range map[string]string{
+		"env:MISSING": "agents.work.token_sha256: environment variable is not set: MISSING",
+		"env:BAD":     "agents.work.token_sha256: must be 64 hex digits",
+		"env:1ABC":    "invalid environment variable name",
+	} {
+		broken := strings.Replace(header, `"`+hashWork+`"`, reference, 1) + "services: []"
+		_, parseError := Parse([]byte(broken), "/etc/secretkeeper", options)
+		if parseError == nil || !strings.Contains(parseError.Error(), want) {
+			test.Errorf("%s: %v", reference, parseError)
+		}
 	}
 }

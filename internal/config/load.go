@@ -158,11 +158,8 @@ func (loader *loader) load(raw *rawConfig) {
 		loader.configuration.Listen.Health = *raw.Listen.Health
 	}
 	if raw.Listen.MetricsTokenSHA256 != "" {
-		hash, decodeError := hex.DecodeString(raw.Listen.MetricsTokenSHA256)
-		if decodeError != nil || len(hash) != 32 {
-			loader.addProblem("listen.metrics_token_sha256", "must be 64 hex digits (secretkeeper token prints it)")
-		} else {
-			copy(loader.configuration.Listen.MetricsTokenHash[:], hash)
+		if hash, valid := loader.tokenHash("listen.metrics_token_sha256", raw.Listen.MetricsTokenSHA256); valid {
+			loader.configuration.Listen.MetricsTokenHash = hash
 			loader.configuration.Listen.HasMetricsTokenHash = true
 		}
 	}
@@ -305,11 +302,8 @@ func (loader *loader) loadAgents(rawAgents map[string]rawAgent) {
 				loader.addProblem(where, "max_requests_per_minute must be between 1 and %d", maximumRequestsPerMinute)
 			}
 		}
-		hash, decodeError := hex.DecodeString(rawAgent.TokenSHA256)
-		if decodeError != nil || len(hash) != 32 {
-			loader.addProblem(where, "token_sha256 must be 64 hex digits (secretkeeper token prints it)")
-		} else {
-			copy(agent.TokenHash[:], hash)
+		if hash, valid := loader.tokenHash(where+".token_sha256", rawAgent.TokenSHA256); valid {
+			agent.TokenHash = hash
 			if otherAgent, duplicate := agentByHash[agent.TokenHash]; duplicate {
 				loader.addProblem(where, "same token as agent %s", otherAgent)
 			}
@@ -633,6 +627,32 @@ func (loader *loader) loadSecret(where, name, secretPath string, into map[string
 
 // "env:NAME" reads a variable; a file of that name is written "./env:NAME".
 const environmentPrefix = "env:"
+
+// tokenHash decodes 64 hex digits, inline or from "env:NAME".
+func (loader *loader) tokenHash(where, text string) (hash [32]byte, valid bool) {
+	if variable, isEnvironment := strings.CutPrefix(text, environmentPrefix); isEnvironment {
+		if !isEnvironmentVariableName(variable) {
+			loader.addProblem(where, "invalid environment variable name %q", variable)
+			return hash, false
+		}
+		value, found := loader.options.LookupEnvironment(variable)
+		if !found {
+			loader.addProblem(where, "environment variable is not set: %s", variable)
+			return hash, false
+		}
+		if !slices.Contains(loader.configuration.SecretEnvironment, variable) {
+			loader.configuration.SecretEnvironment = append(loader.configuration.SecretEnvironment, variable)
+		}
+		text = strings.TrimSpace(value)
+	}
+	decoded, decodeError := hex.DecodeString(text)
+	if decodeError != nil || len(decoded) != len(hash) {
+		loader.addProblem(where, "must be 64 hex digits (secretkeeper token prints it)")
+		return hash, false
+	}
+	copy(hash[:], decoded)
+	return hash, true
+}
 
 // POSIX names: letters, digits and underscores, no leading digit.
 func isEnvironmentVariableName(text string) bool {
