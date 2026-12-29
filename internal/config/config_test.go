@@ -763,9 +763,6 @@ func TestEgress(test *testing.T) {
 			test.Errorf("%s:%d = %v", testCase.host, testCase.port, got)
 		}
 	}
-	if !configuration.ServiceHost("git.example.com") || !configuration.ServiceHost("x.y.example.com") || configuration.ServiceHost("pkg.go.dev") {
-		test.Fatal("ServiceHost")
-	}
 	allow := mustParse(test, "egress: {default: allow, deny: [\"*.bad.example\", \"port.example:8443\"]}\n"+sample)
 	if allow.EgressAllowed("personal", "x.bad.example", 443) || !allow.EgressAllowed("personal", "good.example", 443) {
 		test.Fatal("default allow")
@@ -1040,14 +1037,13 @@ func TestExampleEgressBlock(test *testing.T) {
 	if len(block) < 3 {
 		test.Fatalf("commented egress block not found: %v", block)
 	}
-	// With the example's services: no host of the block may have a service rule.
 	document := strings.Replace(data, "#egress:\n", strings.Join(block, "\n")+"\n#replaced:\n", 1)
 	configuration, loadError := Parse([]byte(document), ".", fakeOptions())
 	if loadError != nil {
 		test.Fatal(loadError)
 	}
 	for _, host := range []string{"registry.npmjs.org", "files.pythonhosted.org", "proxy.golang.org", "static.crates.io", "repo.maven.apache.org", "rubygems.org", "repo.packagist.org", "api.nuget.org"} {
-		if !configuration.EgressAllowed("personal", host, 443) || configuration.ServiceHost(host) {
+		if !configuration.EgressAllowed("personal", host, 443) {
 			test.Errorf("%s: not usable through CONNECT", host)
 		}
 	}
@@ -1058,24 +1054,6 @@ func TestExampleEgressBlock(test *testing.T) {
 		if strings.HasPrefix(warning, "egress.") {
 			test.Errorf("example egress block warns: %s", warning)
 		}
-	}
-}
-
-func TestEgressServiceHostWarning(test *testing.T) {
-	configuration := mustParse(test, `egress:
-  allow: [git.example.com, "**.example.com", pkg.go.dev]
-`+sample)
-	warnings := strings.Join(configuration.Warnings, "\n")
-	for _, want := range []string{
-		"egress.allow: git.example.com: overlaps git.example.com of rule gitea/api-read",
-		"egress.allow: **.example.com: overlaps git.example.com of rule gitea/api-read",
-	} {
-		if !strings.Contains(warnings, want) {
-			test.Errorf("missing %q in:\n%s", want, warnings)
-		}
-	}
-	if strings.Contains(warnings, "pkg.go.dev: overlaps") {
-		test.Errorf("warning for a host without service rule:\n%s", warnings)
 	}
 }
 
@@ -1440,7 +1418,7 @@ func TestEgressPerAgent(test *testing.T) {
 	}
 
 	warnings := strings.Join(mustParse(test, "egress: {agents: {work: {allow: [git.example.com], deny: [x.example]}}}\n"+sample).Warnings, "\n")
-	for _, want := range []string{"egress.agents.work.allow: git.example.com: overlaps git.example.com of rule", "egress.agents.work.deny: has no effect with default: deny"} {
+	for _, want := range []string{"egress.agents.work.deny: has no effect with default: deny"} {
 		if !strings.Contains(warnings, want) {
 			test.Errorf("missing %q in:\n%s", want, warnings)
 		}

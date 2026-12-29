@@ -640,6 +640,28 @@ services:
 	}
 }
 
+// A service rule does not close its host to tunnels, which carry no secret.
+func TestTunnelToServiceHost(test *testing.T) {
+	upstream := newRecordingUpstream(test)
+	port := upstream.port()
+	testHarness := newHarness(test, fmt.Sprintf(`egress:
+  allow: ["tunnel.test:%s"]
+services:
+  - name: svc
+    agents: [a]
+    target: https://tunnel.test:%s
+    secret: /run/secrets/up
+    inject:
+      - header: X-Api-Key
+        value: "{secret}"
+    methods: [GET]
+    paths: [/]
+`, port, port), harnessOptions{egressPrivateCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}, egressHosts: testHostAddresses})
+	if _, _, status := openTunnel(test, testHarness, "tunnel.test:"+port); status != http.StatusOK {
+		test.Fatalf("status %d: %s", status, testHarness.logs.String())
+	}
+}
+
 // With default: allow, a deny entry without a port closes every port of the host.
 func TestEgressDenyWithoutPort(test *testing.T) {
 	upstream := newRecordingUpstream(test)

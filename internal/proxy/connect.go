@@ -35,11 +35,7 @@ func (server *Server) serveConnect(responseWriter http.ResponseWriter, request *
 	}
 	details.requestTarget = target.Target{Scheme: "connect", Host: host, Port: port}
 
-	switch {
-	case state.configuration.ServiceHost(host):
-		server.deny(responseWriter, details, http.StatusForbidden, "security.egress_denied", "service_host", "host has a service rule; use the proxy URL form")
-		return
-	case !state.configuration.EgressAllowed(details.agent, host, port):
+	if !state.configuration.EgressAllowed(details.agent, host, port) {
 		server.deny(responseWriter, details, http.StatusForbidden, "security.egress_denied", "not_allowed", "host not allowed for egress")
 		return
 	}

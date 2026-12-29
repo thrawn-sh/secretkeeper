@@ -152,7 +152,8 @@ Never into request bodies or WebSocket frames: where the agent writes content, t
 - Every `CONNECT` is refused without an `egress` block, or with `default: deny` (the default) and no `allow` list. `default: allow` warns at load.
 - Patterns like `target` hosts, with an optional port (`example.com:8443`). Without one, `allow` means 443 and `deny` every port.
 - `allow` and `deny` apply to every agent, `egress.agents.<name>` to one agent in addition. Prefer the latter: a shared list opens every host to every agent.
-- Always refused: private addresses, and hosts with a service rule (they use the proxy URL form).
+- Always refused: private addresses.
+- Hosts with a service rule are open like any other: the tunnel carries no secret, and the rule's limits do not apply inside it.
 - The client's first message (within 10 s, at most 64 KiB) must be a TLS ClientHello whose server name is the `CONNECT` host; an IP target has none. Otherwise the tunnel is closed after the `200`: `not_tls`, `sni_mismatch`, or `ech` (Encrypted ClientHello with another outer name).
 - Nothing inside TLS is checked: no path rules, no URL in the log, any data can leave to an allowed host, and an allowed host on a CDN can front for other sites (HTTP `Host`, or ECH with the host as outer name). Keep the list short, avoid big CDN domains, and prefer the proxy URL form where a client takes a base URL.
 - A tunnel idle for `listen.tunnel_idle_seconds` (default 300) is closed.
@@ -279,7 +280,7 @@ Package managers go through `CONNECT` with an egress allow list. The proxy URL f
 | PHP | composer | `HTTPS_PROXY` | archives mostly come from GitHub (`codeload.github.com`, `api.github.com`), see below |
 | .NET | dotnet, NuGet | `HTTPS_PROXY` | |
 
-- **Hosts with a service rule** are refused for `CONNECT`; loading warns about such entries in `egress.allow`. With GitHub services, GitHub downloads (Go direct mode, Composer archives, cargo git dependencies, installers like mise) only go through those rules: add the paths there with `inject: []`, or avoid the downloads.
+- **GitHub downloads** (Go direct mode, Composer archives, cargo git dependencies, installers like mise) need `github.com` and its download hosts on the egress list, also next to GitHub services.
 - **Tools** (Node, Python, Go, Java, …): install them into the agent image (`mise install` in the Containerfile), not at run time.
 - **Private registries:** a service with the token injected and the tool pointed at the proxy URL form, which then ends up in the lockfile.
 
@@ -321,7 +322,7 @@ Debug level adds rules, reasons, counts and times, never values:
 | `security.upgrade_denied` | security | `Upgrade` other than `websocket` (`reason: upgrade_denied`), or a rule without `websocket: true` (`websocket_not_allowed`) |
 | `security.git_ref_denied` | security | push refused: `ref_not_allowed` (with `ref`), `push_option_not_allowed` (with `option`), `push_encoded`, `push_unreadable` |
 | `security.credential_dropped` | security | client credentials not forwarded by a rule with a secret (`names`, `count`) |
-| `security.egress_denied` | security | `CONNECT` denied (`bad_port`, `bad_host`, `not_allowed`, `service_host`, `private_target`) or tunnel closed after the ClientHello (`not_tls`, `sni_mismatch`, `ech`, with `server_name`) |
+| `security.egress_denied` | security | `CONNECT` denied (`bad_port`, `bad_host`, `not_allowed`, `private_target`) or tunnel closed after the ClientHello (`not_tls`, `sni_mismatch`, `ech`, with `server_name`) |
 | `security.metrics_denied` | security | `/metrics` refused (`no_metrics_token`, `missing_token`, `bad_token`, with `source`) |
 | `security.secret_redacted` | security | a secret was masked in a response (`secret` name, `location`) |
 | `security.log_redacted` | security | the final pass removed a secret from a log line: a bug, please report |
@@ -406,6 +407,7 @@ There are no releases yet. Changes of December 2026 that need action on an exist
 - A response whose upstream is silent for 15 minutes is cut; an idle WebSocket is closed after 5 minutes (`listen.response_idle_seconds`, `listen.tunnel_idle_seconds`).
 - A WebSocket only opens on a rule with `websocket: true`; a `wss` or `ws` target without it is a load error.
 - An `egress` `deny` entry without a port closes every port of the host, not only 443.
+- `CONNECT` to a host with a service rule is no longer refused; it follows the egress lists like any other host.
 - `check` warns about agents without `sources` and about everything a broader rule still allows on the paths of a narrower one. Run it before the restart.
 
 ## License

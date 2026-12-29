@@ -203,7 +203,6 @@ func (loader *loader) load(raw *rawConfig) {
 	loader.checkConflicts()
 	loader.checkShadows()
 	loader.checkNarrowerRules()
-	loader.checkEgressServiceHosts()
 	loader.checkSources()
 
 	secretNames := make([]string, 0, len(loader.secrets))
@@ -1176,28 +1175,6 @@ func (loader *loader) checkConflicts() {
 				loader.addProblem("", "rules %s and %s overlap equally specific (%s); make one more specific or merge them", first.ID, second.ID, overlap)
 			}
 		}
-	}
-}
-
-// An egress.allow entry for a service host never applies: CONNECT is refused.
-func (loader *loader) checkEgressServiceHosts() {
-	check := func(where string, list []HostPort) {
-		for _, allowed := range list {
-			for _, rule := range loader.configuration.Rules {
-				conflict := slices.IndexFunc(rule.Targets, func(ruleTarget Target) bool {
-					return allowed.Host.Covers(ruleTarget.Host) || ruleTarget.Host.Covers(allowed.Host)
-				})
-				if conflict >= 0 {
-					loader.addWarning(where, "%s: overlaps %s of rule %s; CONNECT to a host with a service rule is always refused, use the proxy URL form",
-						allowed.Host, rule.Targets[conflict].Host, rule.ID)
-					break
-				}
-			}
-		}
-	}
-	check("egress.allow", loader.configuration.Egress.Allow)
-	for _, agent := range loader.configuration.Agents {
-		check("egress.agents."+agent.Name+".allow", loader.configuration.Egress.Agents[agent.Name].Allow)
 	}
 }
 

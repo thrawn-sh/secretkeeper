@@ -38,7 +38,7 @@ agents:
 
 # CONNECT tunnels WITHOUT secrets for tools that use HTTPS_PROXY (README, "Package managers").
 # Off unless uncommented. Only host and port are checked: data can leave to any allowed host.
-# Always denied: private addresses and hosts with a service rule below (the GitHub hosts).
+# Always denied: private addresses. Hosts with a service rule are open too, without their secret.
 # Delete the ecosystems you do not need; a missing host shows up as security.egress_denied.
 #egress:
 #  default: deny                   # deny | allow (allow warns at load)

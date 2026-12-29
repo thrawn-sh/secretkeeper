@@ -363,18 +363,6 @@ type Git struct {
 	PushOptions []string
 }
 
-// ServiceHost reports whether any rule targets the host: no egress to it.
-func (configuration *Config) ServiceHost(host string) bool {
-	for _, rule := range configuration.Rules {
-		for _, ruleTarget := range rule.Targets {
-			if ruleTarget.Host.Match(host) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // EgressAllowed applies the lists only, not the service-host and SSRF checks.
 func (configuration *Config) EgressAllowed(agent, host string, port int) bool {
 	matchesAny := func(list []HostPort) bool {
