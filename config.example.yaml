@@ -38,7 +38,7 @@ agents:
 
 # CONNECT tunnels WITHOUT secrets for tools that use HTTPS_PROXY (README, "Package managers").
 # Off unless uncommented. Only host and port are checked: data can leave to any allowed host.
-# Always denied: private addresses. Hosts with a service rule are open too, without their secret.
+# Private addresses only with private_cidrs. Hosts with a service rule are open too, without their secret.
 # Delete the ecosystems you do not need; a missing host shows up as security.egress_denied.
 #egress:
 #  default: deny                   # deny | allow (allow warns at load)
@@ -75,6 +75,7 @@ agents:
 #    - pkg.go.dev
 #    - developer.mozilla.org
 #  deny: []                        # only used with default: allow; no port means every port
+#  private_cidrs: []               # private networks tunnels may reach, e.g. [10.0.0.0/16]; still TLS only
 #  agents:                         # for one agent, in addition to the lists above
 #    work:
 #      allow:

@@ -104,13 +104,21 @@ type Egress struct {
 	// Allow and Deny apply to every agent.
 	Allow []HostPort
 	Deny  []HostPort
+	// PrivateCIDRs lift the private-address block for tunnels; the lists still apply.
+	PrivateCIDRs []netip.Prefix
 	// Per agent, in addition to the shared lists (lookup only, never iterated).
 	Agents map[string]AgentEgress
 }
 
 type AgentEgress struct {
-	Allow []HostPort
-	Deny  []HostPort
+	Allow        []HostPort
+	Deny         []HostPort
+	PrivateCIDRs []netip.Prefix
+}
+
+// EgressPrivateCIDRs are the private networks the agent may tunnel to.
+func (configuration *Config) EgressPrivateCIDRs(agent string) []netip.Prefix {
+	return append(slices.Clip(configuration.Egress.PrivateCIDRs), configuration.Egress.Agents[agent].PrivateCIDRs...)
 }
 
 // anyPort is the port of a deny entry written without one.

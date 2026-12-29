@@ -662,6 +662,35 @@ services:
 	}
 }
 
+// egress private_cidrs open a private network to tunnels, for the agents they name.
+func TestEgressPrivateCIDRs(test *testing.T) {
+	upstream := newRecordingUpstream(test)
+	port := upstream.port()
+	for _, testCase := range []struct {
+		name, egress string
+		want         int
+	}{
+		{"shared", "  private_cidrs: [127.0.0.0/8]\n", http.StatusOK},
+		{"own", "  agents: {a: {private_cidrs: [127.0.0.1]}}\n", http.StatusOK},
+		{"another agent's", "  agents: {b: {private_cidrs: [127.0.0.0/8]}}\n", http.StatusForbidden},
+		{"none", "", http.StatusForbidden},
+	} {
+		test.Run(testCase.name, func(test *testing.T) {
+			testHarness := newHarness(test, fmt.Sprintf(`egress:
+  allow: ["tunnel.test:%s"]
+%sservices:
+  - {name: svc, agents: [a], target: "https://svc.example.com:443", inject: [], methods: [GET], paths: [/]}
+`, port, testCase.egress), harnessOptions{egressHosts: testHostAddresses})
+			if _, _, status := openTunnel(test, testHarness, "tunnel.test:"+port); status != testCase.want {
+				test.Fatalf("status %d: %s", status, testHarness.logs.String())
+			}
+			if testCase.want == http.StatusForbidden && !strings.Contains(testHarness.logs.String(), `"reason":"private_target"`) {
+				test.Errorf("denial not logged: %s", testHarness.logs.String())
+			}
+		})
+	}
+}
+
 // With default: allow, a deny entry without a port closes every port of the host.
 func TestEgressDenyWithoutPort(test *testing.T) {
 	upstream := newRecordingUpstream(test)

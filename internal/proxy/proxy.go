@@ -21,6 +21,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -80,7 +81,7 @@ type Server struct {
 type configurationState struct {
 	configuration *config.Config
 	rules         map[*config.Rule]*ruleRuntime // lookup only
-	egress        *net.Dialer
+	egress        map[string]*net.Dialer        // by agent, lookup only
 }
 
 type ruleRuntime struct {
@@ -102,7 +103,11 @@ func New(logger *logging.Logger, registry *metrics.Registry, configuration *conf
 	state := &configurationState{
 		configuration: configuration,
 		rules:         map[*config.Rule]*ruleRuntime{},
-		egress:        newDialer(options.EgressPrivateCIDRs, server.ownAddresses),
+		egress:        map[string]*net.Dialer{},
+	}
+	for _, name := range agentNames {
+		allowed := append(slices.Clip(options.EgressPrivateCIDRs), configuration.EgressPrivateCIDRs(name)...)
+		state.egress[name] = newDialer(allowed, server.ownAddresses)
 	}
 	// Every response is scanned for every secret, whichever rule handles it.
 	redaction := redactSet(configuration)

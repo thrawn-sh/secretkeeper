@@ -152,7 +152,7 @@ Never into request bodies or WebSocket frames: where the agent writes content, t
 - Every `CONNECT` is refused without an `egress` block, or with `default: deny` (the default) and no `allow` list. `default: allow` warns at load.
 - Patterns like `target` hosts, with an optional port (`example.com:8443`). Without one, `allow` means 443 and `deny` every port.
 - `allow` and `deny` apply to every agent, `egress.agents.<name>` to one agent in addition. Prefer the latter: a shared list opens every host to every agent.
-- Always refused: private addresses.
+- Private addresses are refused unless `egress.private_cidrs` (or `egress.agents.<name>.private_cidrs`) lists their network, for example `[10.0.0.0/16]`. The lists above still apply, and the tunnel still has to be TLS. The proxy's own addresses stay refused.
 - Hosts with a service rule are open like any other: the tunnel carries no secret, and the rule's limits do not apply inside it.
 - The client's first message (within 10 s, at most 64 KiB) must be a TLS ClientHello whose server name is the `CONNECT` host; an IP target has none. Otherwise the tunnel is closed after the `200`: `not_tls`, `sni_mismatch`, or `ech` (Encrypted ClientHello with another outer name).
 - Nothing inside TLS is checked: no path rules, no URL in the log, any data can leave to an allowed host, and an allowed host on a CDN can front for other sites (HTTP `Host`, or ECH with the host as outer name). Keep the list short, avoid big CDN domains, and prefer the proxy URL form where a client takes a base URL.

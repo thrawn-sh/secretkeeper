@@ -59,7 +59,7 @@ func (server *Server) serveConnect(responseWriter http.ResponseWriter, request *
 	if address, fixed := server.options.EgressHosts[host]; fixed {
 		dialAddress = net.JoinHostPort(address.String(), strconv.Itoa(port)) // tests only; the SSRF check still applies
 	}
-	upstream, dialError := state.egress.DialContext(dialContext, "tcp", dialAddress)
+	upstream, dialError := state.egress[details.agent].DialContext(dialContext, "tcp", dialAddress)
 	cancel()
 	if dialError != nil {
 		var ssrfError *SSRFError

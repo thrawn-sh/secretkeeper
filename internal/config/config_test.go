@@ -1427,13 +1427,29 @@ func TestEgressPerAgent(test *testing.T) {
 		test.Errorf("allow list with default: allow: %s", warnings)
 	}
 	for document, want := range map[string]string{
-		"egress: {agents: {nobody: {allow: [x.example]}}}\n": "egress.agents.nobody: unknown agent",
-		"egress: {agents: {work: {}}}\n":                     "egress.agents.work: needs allow or deny",
-		"egress: {agents: {work: {allow: [\"*.com\"]}}}\n":   "egress.agents.work.allow",
+		"egress: {agents: {nobody: {allow: [x.example]}}}\n":         "egress.agents.nobody: unknown agent",
+		"egress: {agents: {work: {}}}\n":                             "egress.agents.work: needs allow, deny or private_cidrs",
+		"egress: {agents: {work: {allow: [\"*.com\"]}}}\n":           "egress.agents.work.allow",
+		"egress: {private_cidrs: [10.0.0.0/33]}\n":                   "egress.private_cidrs: \"10.0.0.0/33\": not an IP address or CIDR",
+		"egress: {agents: {work: {private_cidrs: [lan.example]}}}\n": "egress.agents.work.private_cidrs: \"lan.example\"",
 	} {
 		if got := parseErrorText(test, header+document+sample); !strings.Contains(got, want) {
 			test.Errorf("error does not contain %q:\n%s", want, got)
 		}
+	}
+}
+
+// Shared private networks apply to every agent, an agent's own only to it.
+func TestEgressPrivateCIDRs(test *testing.T) {
+	configuration := mustParse(test, "egress: {default: allow, private_cidrs: [10.155.0.0/16], agents: {work: {private_cidrs: [192.168.1.20]}}}\n"+sample)
+	if got := configuration.EgressPrivateCIDRs("personal"); len(got) != 1 || got[0].String() != "10.155.0.0/16" {
+		test.Errorf("personal: %v", got)
+	}
+	if got := configuration.EgressPrivateCIDRs("work"); len(got) != 2 || got[1].String() != "192.168.1.20/32" {
+		test.Errorf("work: %v", got)
+	}
+	if got := configuration.EgressPrivateCIDRs("personal"); len(got) != 1 {
+		test.Errorf("work's network leaked into the shared list: %v", got)
 	}
 }
 

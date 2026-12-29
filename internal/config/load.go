@@ -361,6 +361,19 @@ func (loader *loader) loadEgress(rawEgress *rawEgress) {
 	}
 	loader.configuration.Egress.Allow = parseList(rawEgress.Allow, "egress.allow", 443)
 	loader.configuration.Egress.Deny = parseList(rawEgress.Deny, "egress.deny", anyPort)
+	parsePrefixes := func(list []string, field string) []netip.Prefix {
+		var prefixes []netip.Prefix
+		for _, cidr := range list {
+			prefix, parseError := parsePrefix(cidr)
+			if parseError != nil {
+				loader.addProblem(field, "%q: not an IP address or CIDR", cidr)
+				continue
+			}
+			prefixes = append(prefixes, prefix)
+		}
+		return prefixes
+	}
+	loader.configuration.Egress.PrivateCIDRs = parsePrefixes(rawEgress.PrivateCIDRs, "egress.private_cidrs")
 	if !loader.configuration.Egress.DefaultAllow && len(rawEgress.Deny) > 0 {
 		loader.addWarning("egress.deny", "has no effect with default: deny")
 	}
@@ -376,10 +389,14 @@ func (loader *loader) loadEgress(rawEgress *rawEgress) {
 			continue
 		}
 		own := rawEgress.Agents[agentName]
-		lists := AgentEgress{Allow: parseList(own.Allow, where+".allow", 443), Deny: parseList(own.Deny, where+".deny", anyPort)}
+		lists := AgentEgress{
+			Allow:        parseList(own.Allow, where+".allow", 443),
+			Deny:         parseList(own.Deny, where+".deny", anyPort),
+			PrivateCIDRs: parsePrefixes(own.PrivateCIDRs, where+".private_cidrs"),
+		}
 		switch {
-		case len(own.Allow) == 0 && len(own.Deny) == 0:
-			loader.addProblem(where, "needs allow or deny")
+		case len(own.Allow) == 0 && len(own.Deny) == 0 && len(own.PrivateCIDRs) == 0:
+			loader.addProblem(where, "needs allow, deny or private_cidrs")
 		case !loader.configuration.Egress.DefaultAllow && len(own.Deny) > 0:
 			loader.addWarning(where+".deny", "has no effect with default: deny")
 		case loader.configuration.Egress.DefaultAllow && len(own.Allow) > 0:

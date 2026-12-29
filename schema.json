@@ -53,6 +53,7 @@
         "default": { "enum": ["deny", "allow"], "default": "deny", "description": "allow is an open door (only host and port are visible) and warns at load" },
         "allow": { "type": "array", "items": { "$ref": "#/$defs/hostPattern" } },
         "deny": { "type": "array", "items": { "$ref": "#/$defs/hostPattern" } },
+        "private_cidrs": { "type": "array", "items": { "type": "string" }, "description": "private networks tunnels may reach (still TLS only); allow and deny still apply" },
         "agents": {
           "type": "object",
           "description": "lists for single agents, by agent name; they apply in addition to allow and deny above",
@@ -62,7 +63,8 @@
             "minProperties": 1,
             "properties": {
               "allow": { "type": "array", "items": { "$ref": "#/$defs/hostPattern" } },
-              "deny": { "type": "array", "items": { "$ref": "#/$defs/hostPattern" } }
+              "deny": { "type": "array", "items": { "$ref": "#/$defs/hostPattern" } },
+              "private_cidrs": { "type": "array", "items": { "type": "string" } }
             }
           }
         }
