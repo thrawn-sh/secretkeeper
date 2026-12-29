@@ -145,7 +145,6 @@ jobs:
         uses: actions/build-image@main
         with:
           image: shadowhunt/secretkeeper
-          dockerfile: Containerfile
           registry: docker.io
           tags: latest|${{ env.SH_SHORT_SHA }}
         env:
