@@ -5,6 +5,12 @@ golangci-lint = "2.16.0"
 betterleaks = "2.0.3"
 shellcheck = "0.12.0"
 
+# mise.lock pins the download URL and checksum of every tool; mise install
+# refuses an artifact whose checksum differs. Renovate updates it together with
+# mise.toml (mise lock in safe mode). After changing a version by hand: mise lock
+[settings]
+lockfile_platforms = ["linux-x64", "linux-arm64"]
+
 # The module cache under ~/.cache/go instead of ~/go, for commands run through mise.
 [env]
 GOPATH = "{{env.HOME}}/.cache/go"
